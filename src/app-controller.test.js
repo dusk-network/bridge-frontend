@@ -104,9 +104,9 @@ function pageRoot() {
   };
   const root = element({ querySelector: (selector) => slots[/data-slot="(\w+)"/u.exec(selector)?.[1]] ?? null });
   /** A press on the control `data` describes, as the page's click handler gets it. */
-  root.press = async (data) => {
-    const control = { dataset: data };
-    const target = { closest: (selector) => (selector === "[data-action]" ? control : null), dataset: data };
+  root.press = async (data, { attributes = {}, inPicker = false } = {}) => {
+    const control = { dataset: data, getAttribute: (name) => attributes[name] ?? null };
+    const target = { closest: (selector) => (selector === "[data-action]" || (inPicker && selector === ".netsel") ? control : null), dataset: data };
     for (const listener of root.listeners.click) listener({ preventDefault() {}, target });
     await settle();
   };
@@ -182,6 +182,10 @@ async function openPage(t, hash, activity, { account = ACCOUNT, clock = false, n
     globalThis.document.activeElement = element;
     for (const listener of told[element ? "focusin" : "focusout"] ?? []) listener({ target: element });
   };
+  page.keydown = (key, inPicker = false) => {
+    const target = { closest: (selector) => (inPicker && selector === ".netmenu" ? {} : null) };
+    for (const listener of told.keydown ?? []) listener({ key, preventDefault() {}, target });
+  };
   return page;
 }
 
@@ -216,6 +220,71 @@ test("Activity groups the follow form and wallet connections with no account or 
   assert.match(watch, /data-action="connect-dusk"/u);
   assert.match(watch, /data-action="connect-evm"/u);
   assert.deepEqual(partsOf(page, "empty"), []);
+});
+
+const pickerTitle = (slots) => textOf(partsOf(slots.main.innerHTML, "netmenu-t")[0]);
+
+test("the asset picker explains route choices and only switches to an enabled route", async (t) => {
+  const times = { ...services.times, get: () => ({ deposit: { lagSeconds: 290 } }) };
+  const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { network: { ...services, times } });
+  const press = (action, data, attributes) => root.press({ action, ...data }, { attributes, inPicker: true });
+  const network = (id) => {
+    const [option] = slots.main.innerHTML.match(new RegExp(`<button[^>]*data-action="pick-net" data-route="${id}"[^>]*>.*?</button>`, "su")) ?? [];
+    assert.ok(option, `network option for ${id}`);
+    return option;
+  };
+  const note = (id) => textOf(partsOf(network(id), "sb")[0]);
+
+  await press("open-menu", { side: "to" });
+  assert.equal(pickerTitle(slots), "Select destination asset");
+  assert.match(slots.main.innerHTML, /data-action="open-menu" data-side="to" aria-haspopup="dialog" aria-expanded="true"/u);
+  assert.match(slots.main.innerHTML, /role="dialog" aria-label="Destination asset and network picker"/u);
+  await press("pick-asset", { asset: "DUSK" });
+  assert.equal(pickerTitle(slots), "Select network");
+  assert.equal(note("dusk-to-ethereum"), "ERC20 DUSK · Service transfer · Paused on testnet");
+  assert.equal(note("dusk-to-sepolia"), "DUSK · Hyperlane · ~20 s");
+  assert.equal(note("dusk-to-dusk-evm"), "~5 min");
+
+  await press("open-menu", { side: "from" });
+  await press("pick-asset", { asset: "DUSK" });
+  assert.equal(note("ethereum-to-dusk"), "ERC20 DUSK · Migration · To Dusk · Paused on testnet");
+  assert.equal(note("sepolia-to-dusk"), "DUSK · Hyperlane · To Dusk");
+  const before = slots.main.innerHTML;
+  const [, disabled] = /aria-disabled="([^"]+)"/u.exec(network("ethereum-to-dusk")) ?? [];
+  assert.equal(disabled, "true");
+  await press("pick-net", { route: "ethereum-to-dusk" }, { "aria-disabled": disabled });
+  assert.equal(slots.main.innerHTML, before);
+  await press("pick-net", { route: "sepolia-to-dusk" });
+  assert.equal(pickerTitle(slots), "");
+  assert.match(slots.main.innerHTML, /aria-label="From: DUSK on Sepolia\./u);
+  assert.match(slots.main.innerHTML, /aria-label="To: DUSK on Dusk\./u);
+});
+
+test("Back and Escape inside the picker return to assets, while Escape outside closes either step", async (t) => {
+  const { keydown, root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", []);
+  globalThis.CSS = { escape: (value) => value };
+  t.after(() => delete globalThis.CSS);
+  const press = (action, data) => root.press({ action, ...data }, { inPicker: true });
+  const open = () => press("open-menu", { side: "from" });
+  const pick = () => press("pick-asset", { asset: "DUSK" });
+
+  await open();
+  await pick();
+  await press("picker-back");
+  assert.equal(pickerTitle(slots), "Select source asset");
+  await pick();
+  keydown("Escape", true);
+  assert.equal(pickerTitle(slots), "Select source asset");
+  keydown("Escape", true);
+  assert.equal(pickerTitle(slots), "");
+
+  await open();
+  await pick();
+  keydown("Escape");
+  assert.equal(pickerTitle(slots), "");
+  await open();
+  keydown("Escape");
+  assert.equal(pickerTitle(slots), "");
 });
 
 test("away from the card, a disconnect Dusk Wallet refused shows on the page, in the words read out", async (t) => {
