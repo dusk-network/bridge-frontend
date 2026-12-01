@@ -14,8 +14,12 @@
   },
   "https://bridge.testnet.dusk.network/": {
     "VITE_BRIDGE_PROFILE": "testnet",
+    "VITE_DUSKEVM_ANCHOR_STATE_REGISTRY_CONTRACT_ID": "9d048f50a10b36e39e56a22db29cd4ec95a107552a816edf5db68bc5240884dc",
+    "VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID": "256806b0ab7d22680f7de8b1a390d4e8c9f72517d9301f6cfab02cf08b17e9f4",
     "VITE_DUSKEVM_EXPLORER_URL": "https://explorer.testnet.evm.dusk.network",
     "VITE_DUSKEVM_L1_BRIDGE_RPC_URL": "https://rpc.testnet.evm.dusk.network/l1",
+    "VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID": "0a2193840f78140adf677c8971d00e0ed88d6db383a0f31a9f8d3e0789e04f17",
+    "VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID": "381b7c2fd04be777823a9ee8766bc59160ddf96ec66305c6a4f055ca81dfd044",
     "VITE_DUSKEVM_RPC_URL": "https://rpc.testnet.evm.dusk.network",
     "VITE_DUSK_EXPLORER_URL": "https://explorer.testnet.dusk.network",
     "VITE_DUSK_NODE_URL": "https://testnet.nodes.dusk.network",
