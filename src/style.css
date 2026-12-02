@@ -41,11 +41,15 @@
   --mono: "Soehne Mono", ui-monospace, "SF Mono", menlo, consolas, monospace;
   --bar: 60px;
   /* Motion: feedback and every exit take --motion-fast, anything that
-     arrives or opens --motion-base. */
+     arrives or opens --motion-base. What changes size and moves what's
+     around it (a section, the card) takes --motion-base both ways, on
+     --motion-ease-size: it starts and ends gently, so nothing lurches.
+     Swap's arrow alone turns over 300ms. */
   --motion-fast: 120ms;
   --motion-base: 200ms;
   --motion-ease: cubic-bezier(0.25, 1, 0.5, 1);
   --motion-ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
+  --motion-ease-size: cubic-bezier(0.37, 0, 0.63, 1);
 }
 
 @media (prefers-color-scheme: light) {
@@ -282,13 +286,19 @@ h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.
 .kv .small { color: var(--text-2); font-size: 12.5px; }
 .kv.total .k, .kv.total .v { color: var(--text); font-weight: 500; }
 
-/* A section (<details>) opens over --motion-base, its height and opacity
-   together, and closes the same way over --motion-fast. Where a browser can't
-   animate to the content's height (interpolate-size), it opens and closes at
-   once. The clip leaves room for a focus ring. */
+/* A section (<details>) opens and closes over --motion-base, its height and
+   opacity together, on --motion-ease-size. Where a browser can't animate to
+   the content's height (interpolate-size), motion.js folds the section
+   itself the same way, its content shown until it has folded. The clip
+   leaves room for a focus ring. */
 details { interpolate-size: allow-keywords; }
-details::details-content { block-size: 0; opacity: 0; overflow: clip; overflow-clip-margin: 4px; transition: block-size var(--motion-fast) var(--motion-ease-exit), opacity var(--motion-fast) var(--motion-ease-exit), content-visibility var(--motion-fast) allow-discrete; }
-details[open]::details-content { block-size: auto; opacity: 1; transition-duration: var(--motion-base); transition-timing-function: var(--motion-ease); }
+details::details-content { block-size: 0; opacity: 0; overflow: clip; overflow-clip-margin: 4px; transition: block-size var(--motion-base) var(--motion-ease-size), opacity var(--motion-base) var(--motion-ease-size), content-visibility var(--motion-base) allow-discrete; }
+details[open]::details-content { block-size: auto; opacity: 1; }
+@supports not (interpolate-size: allow-keywords) {
+  details::details-content { transition: none; }
+  details.folding { overflow: clip; overflow-clip-margin: 4px; }
+  details.folding::details-content { content-visibility: visible; block-size: auto; opacity: 1; }
+}
 
 /* ------------------------------------------------------------------ */
 /* The bridge card: From, a flip, To, the route, one button            */
@@ -380,8 +390,8 @@ details[open]::details-content { block-size: auto; opacity: 1; transition-durati
 .route-status.warn { color: var(--amber); }
 /* On the review, a line that warns without blocking, as the card's route line does: amber. */
 .note.warn { color: var(--amber); }
-.route > summary .chev { margin-left: auto; transition: transform var(--motion-fast) var(--motion-ease-exit); }
-.route[open] > summary .chev { transform: rotate(180deg); transition-duration: var(--motion-base); transition-timing-function: var(--motion-ease); }
+.route > summary .chev { margin-left: auto; transition: transform var(--motion-base) var(--motion-ease-size); }
+.route[open] > summary .chev { transform: rotate(180deg); }
 .route .kvs .kv { padding: 8px 8px; font-size: 13.5px; }
 .route .kvs .kv::before, .route .kvs .kv + .kv::before { left: 8px; right: 8px; }
 .route .pubnote { margin: 6px 8px 12px; color: var(--text-2); font-size: 13px; line-height: 1.5; }
@@ -397,7 +407,7 @@ details[open]::details-content { block-size: auto; opacity: 1; transition-durati
 
 /* The asset and network picker: under its button on a computer, a sheet from the
    bottom on a phone. */
-.netmenu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: 288px; max-height: 70dvh; overflow: auto; padding: 6px; border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--hair-2), 0 18px 48px var(--shadow); }
+.netmenu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: 288px; max-height: 70dvh; overflow: hidden auto; padding: 6px; border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--hair-2), 0 18px 48px var(--shadow); }
 .netmenu-head { display: flex; align-items: center; gap: 4px; padding: 2px 4px 4px; }
 .netmenu-t { flex: 1; padding: 0 6px; color: var(--text-2); font-size: 13px; }
 .netopt { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 6px 10px; border: 0; border-radius: 12px; background: transparent; color: var(--text); text-align: left; }
@@ -749,6 +759,57 @@ form .l1 { display: block; color: var(--text); font-size: 14px; font-weight: 500
 @media (max-width: 350px) {
   .hdr-r:has(.wpill:not(.cta) ~ .wpill:not(.cta)) .wpill .av { display: none; }
   .hdr-r:has(.wpill:not(.cta) ~ .wpill:not(.cta)) .wpill { padding-left: 9px; }
+}
+
+/* ------------------------------------------------------------------ */
+/* Motion for what someone does                                        */
+/* ------------------------------------------------------------------ */
+
+/* motion.js marks what someone changed as the card is drawn anew; a card
+   drawn again for a balance, a quote or a transfer's progress moves
+   nothing. With reduced motion, nothing moves, turns or settles: what
+   arrives or leaves only fades. */
+
+/* Something arriving fades in from --enter-x and --enter-y away, and
+   something leaving fades out towards them: none unless set. */
+@property --enter-x { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --enter-y { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes enter { from { opacity: 0; translate: var(--enter-x) var(--enter-y); } }
+@keyframes leave { to { opacity: 0; translate: var(--enter-x) var(--enter-y); } }
+@keyframes fade-in { from { opacity: 0; } }
+
+/* Buttons follow a hover over --motion-fast, and settle a little while pressed. */
+.btn, .icon-btn, .mini, .flip, .tokbtn, .wpill, .net, .tab { transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease), scale var(--motion-fast) var(--motion-ease); }
+
+/* Between Bridge and Activity: the current tab's mark crosses over, the
+   card goes from the size it had to its own, what's in it clipped on the
+   way, and what's under the tabs fades in. */
+.tab-moved .tab { animation: tab-off var(--motion-fast) var(--motion-ease-exit); }
+.tab-moved .tab[aria-current="page"] { animation: tab-on var(--motion-base) var(--motion-ease); }
+.tab-moved :is(.bcard > :not(.bcard-top), .bcard-top > :not(.tabs), .bcard ~ *) { animation: fade-in var(--motion-base) var(--motion-ease); }
+@keyframes tab-on { from { background-color: transparent; color: var(--text-2); } }
+@keyframes tab-off { from { background-color: var(--surface-2); color: var(--text); } }
+@keyframes resize { from { max-width: var(--was-width); height: var(--was-height); overflow: clip; } to { max-width: var(--width); height: var(--height); overflow: clip; } }
+
+/* The asset picker opens a little from its button (on a phone, from
+   below), brings its next step in from the side it goes to, and once
+   closed fades where it was. */
+.opening > :is(.netscrim, .netmenu), :is(.step-on, .step-back) .netmenu :is(.netmenu-t, [role="listbox"]) { animation: enter var(--motion-base) var(--motion-ease); }
+:is(.netscrim, .netmenu).closing { pointer-events: none; animation: leave var(--motion-fast) var(--motion-ease-exit) forwards; }
+
+/* Swap's arrow turns half a turn on a swap, to where it looks as it did. */
+@keyframes turn { to { rotate: 180deg; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.btn, .icon-btn, .mini, .flip, .tokbtn, .wpill, .net:not(.static)):active:not(:disabled) { scale: .97; }
+  .netmenu { --enter-y: -4px; }
+  .step-on .netmenu [role="listbox"] { --enter-x: 8px; }
+  .step-back .netmenu [role="listbox"] { --enter-x: -8px; }
+  .flip.turned svg { animation: turn 300ms var(--motion-ease); }
+  .tab-moved .bcard.resizing { animation: resize var(--motion-base) var(--motion-ease-size); }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 767px) {
+  .netmenu { --enter-y: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
