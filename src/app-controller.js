@@ -27,6 +27,7 @@ import { duskEvmNetwork, submitDuskEvmWithdrawal } from "./duskevm-withdrawal.js
 import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvmState, initializeEvmWallet, subscribeEvmWallet } from "./evm-wallet.js";
 import { fitAmounts } from "./fit.js";
 import { createFormReads } from "./form-reads.js";
+import { createMotion, foldSections } from "./motion.js";
 import { amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatMaxFee, formatToken, formatUnitsGrouped } from "./format.js";
 import { HYPERLANE_GAS, U64_MAX, duskRecipientHash } from "./hyperlane.js";
 import { inboundCharge, sendToDusk } from "./hyperlane-evm.js";
@@ -243,6 +244,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   root.innerHTML = `<button type="button" class="skip" data-action="skip">Skip to content</button><div data-slot="strip"></div><div data-slot="header"></div><div class="page-slot" data-slot="main"></div><div data-slot="footer"></div><dialog class="sheet" data-slot="sheet" aria-labelledby="sheet-title"></dialog><div class="sr-only" aria-live="polite" data-slot="live"></div>`;
   const slot = (name) => root.querySelector(`[data-slot="${name}"]`);
   const dialog = slot("sheet");
+  const motion = createMotion(slot("main"));
   let sheetOpener = null;
 
   function announce(text) {
@@ -338,6 +340,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const active = globalThis.document?.activeElement;
     const selector = controlSelector(active);
     const keep = active && slot("main").contains(active) && selector ? { selector, start: active.selectionStart, end: active.selectionEnd } : null;
+    motion.drawing();
     slot("main").innerHTML = next;
     for (const field of slot("main").querySelectorAll(".wrap-input")) fitHeight(field);
     fitAmounts(slot("main"));
@@ -353,6 +356,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         } catch {}
       }
     } else if (focus) slot("main").querySelector("#main")?.focus({ preventScroll: false });
+    motion.drawn();
   }
 
   function render(options) {
@@ -2826,6 +2830,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         if (!back) return;
         setPair(back);
         renderMain();
+        motion.turn();
         root.querySelector('[data-action="flip"]')?.focus();
       },
       settings: () => {
@@ -2896,6 +2901,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (dialog.open) fitAmounts(dialog);
   };
   globalThis.addEventListener?.("resize", fitAll);
+  // A button shows it's pressed on a touch too: Safari on iOS sets :active only where a touch is listened for.
+  root.addEventListener("touchstart", () => {}, { passive: true });
+  foldSections(root);
   root.addEventListener("toggle", fitAll, true);
   globalThis.document?.fonts?.addEventListener?.("loadingdone", fitAll);
 
