@@ -6,10 +6,7 @@
    Söhne Mono with ligatures and contextual alternates off, so "0x" stays an
    ASCII 0 and x. */
 
-@font-face { font-family: Soehne; font-style: normal; font-display: swap; font-weight: 400; src: url("/fonts/soehne-buch.woff2") format("woff2"); }
-@font-face { font-family: Soehne; font-style: normal; font-display: swap; font-weight: 500; src: url("/fonts/soehne-kraftig.woff2") format("woff2"); }
-@font-face { font-family: "Soehne Mono"; font-style: normal; font-display: swap; font-weight: 400; src: url("/fonts/soehne-mono-buch.woff2") format("woff2"); }
-@font-face { font-family: "Soehne Mono"; font-style: normal; font-display: swap; font-weight: 500; src: url("/fonts/soehne-mono-kraftig.woff2") format("woff2"); }
+@import "@duskit/css/fonts.css";
 
 :root {
   color-scheme: dark;
