@@ -20,4 +20,3 @@ export function parseUnitsExact(input, decimals) {
 }
 
 export const duskToLux = (input) => parseUnitsExact(input, 9);
-export const duskToWei = (input) => parseUnitsExact(input, 18);

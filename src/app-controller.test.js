@@ -646,7 +646,12 @@ const withdrawalReads = ({ exact = { gas: 138_439n, gasLimit: 166_127n, operator
 
 /** Until the open review's request is built, where that's after it opens: Confirm takes no press before. */
 async function prepared(slots) {
-  for (let turn = 0; turn < 20 && /data-action="confirm" disabled/u.test(slots.sheet.innerHTML); turn += 1) await settle();
+  // Preparing a Dusk call hashes its bytes via WebCrypto on Node's worker pool, so wait on wall time rather than a fixed setImmediate count.
+  const deadline = performance.now() + 2_000;
+  while (/data-action="confirm" disabled/u.test(slots.sheet.innerHTML) && performance.now() < deadline) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.doesNotMatch(slots.sheet.innerHTML, /data-action="confirm" disabled/u);
 }
 
 /** Typed into the card's amount, as its input event comes. */
