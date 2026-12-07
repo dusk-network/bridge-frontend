@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { duskToLux, duskToWei, parseUnitsExact } from "./amount.js";
+import { duskToLux, parseUnitsExact } from "./amount.js";
 
 test("Dusk amounts preserve exact L1 and EVM precision", () => {
   assert.equal(duskToLux("1.000000001"), 1_000_000_001n);
-  assert.equal(duskToWei("1.000000000000000001"), 1_000_000_000_000_000_001n);
+  assert.equal(parseUnitsExact("1.000000000000000001", 18), 1_000_000_000_000_000_001n);
 });
 
 test("amount parsing rejects rounding, signs, exponents, and zero", () => {
