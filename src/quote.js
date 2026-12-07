@@ -3,7 +3,7 @@
 // balances, prices and gas estimates come in, so it's the same before and
 // after the wallet opens.
 
-import { normalizeAmount, parseDusk, unclearAmount } from "@dusk-network/app-core/amounts";
+import { normalizeAmount, parseDusk, readAmount } from "@dusk-network/app-core/amounts";
 import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/networks/duskevm";
 import { DEPOSIT_GAS, TRANSFER_GAS, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/networks/gas";
 
@@ -16,16 +16,14 @@ const WEI_PER_LUX = 1_000_000_000n;
 
 /**
  * The typed amount in plain form, or why it can't be read. One that could
- * mean either of two amounts ("1,234") is asked about, so what is sent never
- * differs from what was meant.
+ * mean either of two amounts ("1,234", "1.234") is asked about in every
+ * language, in the wallets' words (@dusk-network/app-core/amounts,
+ * `readAmount`), so what is sent never differs from what was meant.
  */
 function plainTyped(value) {
   const decimal = decimalSeparator();
-  const either = unclearAmount(value, decimal);
-  if (either) {
-    const instead = decimal === "," ? "point, or with a comma for decimals" : "comma";
-    return { error: `Is that ${either.grouped} or ${either.decimal}? Write it without the ${instead}.` };
-  }
+  const { problem, question } = readAmount(value);
+  if (question) return { error: problem };
   const plain = normalizeAmount(value, decimal);
   if (plain.includes(",")) {
     return { error: decimal === "," ? "Use a comma for decimals, like 0,5." : "Use a point for decimals, like 0.5." };

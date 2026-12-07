@@ -1,7 +1,7 @@
 // Reads from the deployment's own Dusk node. The wallet extension is only
 // asked to sign and send; chain state never comes through it.
 
-import { GAS_PRICE_MINIMUM, defaultGasPrice } from "./gas.js";
+import { GAS_PRICE_MINIMUM, defaultGasPrice } from "@dusk-network/app-core/gas";
 
 const RETRYABLE = new Set([429, 502, 503, 504]);
 const TX_FIELDS =
@@ -148,7 +148,7 @@ export function createDuskNode({ url, fetch = globalThis.fetch }) {
    */
   async function networkGas() {
     try {
-      const { busy, price } = defaultGasPrice((await query("mempoolTxs { gasPrice gasLimit }"))?.mempoolTxs);
+      const { busy, price } = defaultGasPrice({ mempool: (await query("mempoolTxs { gasPrice gasLimit }"))?.mempoolTxs });
       return { busy, price };
     } catch {
       return { busy: false, price: GAS_PRICE_MINIMUM };

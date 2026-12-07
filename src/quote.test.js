@@ -27,7 +27,8 @@ test("amounts take at most 9 decimals and nothing else", () => {
   // A decimal comma reads as one; a comma that could be either is asked about.
   assert.deepEqual(parseAmount("0,5"), { error: "", lux: DUSK / 2n });
   assert.deepEqual(parseAmount("12,75"), { error: "", lux: 12_750_000_000n });
-  assert.equal(parseAmount("1,234").error, "Is that 1234 or 1.234? Write it without the comma.");
+  assert.equal(parseAmount("1,234").error, "Is that 1.2340 or 1234? Write the one you mean.");
+  assert.equal(parseAmount("1.234").error, "Is that 1.2340 or 1234? Write the one you mean.");
   assert.deepEqual(parseAmount(",5"), { error: "", lux: DUSK / 2n });
   assert.deepEqual(parseAmount("0,123"), { error: "", lux: 123_000_000n });
   assert.deepEqual(parseAmount("1.000,5"), { error: "", lux: 1_000_500_000_000n });
@@ -213,14 +214,16 @@ test("amounts are read as the browser's language writes them: never as another a
   const restore = inDutch();
   try {
     assert.equal(parseAmount("1,5").lux, 1_500_000_000n);
-    assert.equal(parseAmount("1,001").lux, 1_001_000_000n);
     assert.equal(parseAmount("1.001,5").lux, 1_001_500_000_000n);
     assert.equal(parseAmount("1.000.000").lux, 1_000_000_000_000_000n);
     assert.equal(parseAmount("1.5").lux, 1_500_000_000n);
     assert.equal(parseAmount("0.125").lux, 125_000_000n);
-    // A point before three digits could mean a thousand or one: it's asked.
-    assert.equal(parseAmount("1.001").lux, null);
-    assert.match(parseAmount("1.001").error, /1001 or 1,001/u);
+    // A lone point or comma before three digits could mean a thousand or one, in any language: it's asked.
+    for (const either of ["1.001", "1,001"]) {
+      assert.equal(parseAmount(either).lux, null, either);
+      assert.equal(parseAmount(either).error, "Is that 1,0010 or 1001? Write the one you mean.", either);
+    }
+    assert.equal(parseAmount("1,0010").lux, 1_001_000_000n);
     // What the page writes is read back as the same amount, or refused.
     assert.equal(parseAmount(formatLux(1_500_000_000n)).lux, 1_500_000_000n);
     assert.equal(parseAmount(formatLux(1_001_000_000_000n)).lux, null);
@@ -231,9 +234,11 @@ test("amounts are read as the browser's language writes them: never as another a
   } finally {
     restore();
   }
-  // In English, as before.
-  assert.equal(parseAmount("1.001").lux, 1_001_000_000n);
-  assert.equal(parseAmount("1,001").lux, null);
+  // In English, the same question in its own decimals.
+  assert.equal(parseAmount("1.001").lux, null);
+  assert.equal(parseAmount("1,001").error, "Is that 1.0010 or 1001? Write the one you mean.");
+  assert.equal(parseAmount("1.0010").lux, 1_001_000_000n);
+  assert.equal(parseAmount(amountForInput(1_234_000_000n)).lux, 1_234_000_000n);
   assert.equal(formatLux(1_484_923_500_000n), "1,484.9235");
 });
 
