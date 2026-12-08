@@ -311,7 +311,7 @@ test("the Deploy workflow attests the manifest it builds, with GitHub's identity
   assert.ok(at("actions/attest-build-provenance") < at("run: node deploy/stage.js"));
   assert.ok(at("run: node deploy/stage.js") < at("wrangler deploy"));
   // Both lockfiles' packages are old enough and signed, before anything is built.
-  assert.ok(workflow.includes("node scripts/verify-package-release-ages.js --days 0.5 --lockfile deploy/package-lock.json"));
+  assert.match(workflow, /uses: dusk-network\/\.github\/actions\/verify-package-release-ages@[0-9a-f]{40}\n {8}with:\n {10}days: "0\.5"\n {10}lockfile: deploy\/package-lock\.json/u);
   assert.ok(workflow.includes("cd deploy && npm audit signatures"));
   assert.ok(at("npm audit signatures") < at("run: npm run build"));
 });
@@ -499,9 +499,11 @@ test("the Deploy workflow runs the commit's own tests and production audit befor
 });
 
 test("each lockfile's release ages are checked against its own emergency exceptions, as an unused one fails the check", () => {
-  const own = "node scripts/verify-package-release-ages.js --days 0.5 --lockfile deploy/package-lock.json --exceptions deploy/.npm-release-age-exceptions.json\n";
+  const rootStep = /- name: Validate package release ages\n {8}uses: dusk-network\/\.github\/actions\/verify-package-release-ages@[0-9a-f]{40}\n {8}with:\n {10}days: "0\.5"\n/u;
+  const deployStep = /- name: Validate deploy package release ages\n {8}uses: dusk-network\/\.github\/actions\/verify-package-release-ages@[0-9a-f]{40}\n {8}with:\n {10}days: "0\.5"\n {10}lockfile: deploy\/package-lock\.json\n {10}exceptions: deploy\/\.npm-release-age-exceptions\.json\n/u;
 
-  assert.ok(workflow.includes(`          node scripts/verify-package-release-ages.js --days 0.5\n          ${own}`));
+  assert.match(workflow, rootStep);
+  assert.match(workflow, deployStep);
 
   for (const path of ["../.npm-release-age-exceptions.json", "../deploy/.npm-release-age-exceptions.json"]) {
     assert.deepEqual(JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8")).exceptions, [], path);
