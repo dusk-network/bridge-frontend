@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
 import { networks } from "@dusk-network/networks";
 
 // The page as testnet's site runs it, with its settings from deployments.json:
@@ -53,9 +54,28 @@ const WITHDRAWAL = {
   withdrawalGas: "519542",
 };
 
+/** Real wall-clock timer preserved before any test mocks `setTimeout`. */
+const realSetTimeout = globalThis.setTimeout;
+
 /** Lets what's under way finish: wallet and network answers, each a promise away. */
 async function settle() {
   for (let turn = 0; turn < 30; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** Waits for async review preparation (including WebCrypto digest on libuv) to finish before ticking the Confirm guard. */
+async function waitUntilReviewReady(slots) {
+  for (let i = 0; i < 200; i += 1) {
+    if (
+      slots.sheet.open &&
+      /data-action="confirm"/u.test(slots.sheet.innerHTML) &&
+      !/data-action="confirm"[^>]*disabled/u.test(slots.sheet.innerHTML) &&
+      !slots.sheet.innerHTML.includes("Preparing…")
+    ) {
+      return;
+    }
+    await new Promise((resolve) => realSetTimeout(resolve, 5));
+  }
+  throw new Error("Timed out waiting for review step to become ready");
 }
 
 /** What the controller draws into and listens on: the slots it looks up, the page's live region and sheet among them. */
@@ -1034,4 +1054,270 @@ test("focus moving moves the card's button on the next frame, so a tap on it whi
   assert.equal(inset(), "190px");
   nextFrame();
   assert.equal(inset(), "0px");
+});
+
+test("when Dusk Web Wallet's popup is blocked, the Continue in Dusk Wallet sheet retries synchronously on click and cancels cleanly", async (t) => {
+  let openAttempts = 0;
+  let allowOpen = false;
+  const fakePopup = { closed: false, close() { this.closed = true; }, focus() {}, postMessage() {} };
+  const origWindow = globalThis.window;
+  globalThis.window = Object.assign(new EventTarget(), {
+    clearTimeout: (id) => globalThis.clearTimeout(id),
+    open: () => {
+      openAttempts += 1;
+      return allowOpen ? fakePopup : null;
+    },
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  });
+  const { getDuskWallet } = await import("./dusk-wallet.js");
+  t.after(() => {
+    try {
+      const w = getDuskWallet();
+      w.provider?.destroy?.();
+      w.destroy?.();
+    } catch {}
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  // Exercise the controller directly with no extension installed so createDuskConnection activates the real web popup fallback.
+  useDuskWallet(null);
+  const opening = openPage(t, "#/move/dusk-to-dusk-evm", [], { clock: true, wallet: null });
+  // Advance mocked discovery clock/timers so waitForDuskProviders finishes and activates the fallback provider.
+  for (let i = 0; i < 60; i += 1) {
+    await settle();
+    t.mock.timers.tick(100);
+  }
+  const { root, slots } = await opening;
+  // Trigger connect-dusk -> real @dusk/connect web popup provider tries window.open (returns null) -> opens popup-blocked sheet.
+  void root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  assert.match(slots.sheet.innerHTML, /data-action="popup-blocked-open"/u);
+
+  // First click still blocked (e.g. in-app WebView): keeps sheet open and explains how to proceed.
+  const attemptsBeforeRetry = openAttempts;
+  await root.press({ action: "popup-blocked-open" });
+  assert.equal(openAttempts, attemptsBeforeRetry + 1);
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /still blocked/u);
+
+  // Cancelling after a blocked retry resolves null -> @dusk/connect rejects with popup_blocked -> card gives clear popup guidance.
+  await root.press({ action: "popup-blocked-cancel" });
+  assert.equal(slots.sheet.open, false);
+  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /blocked the Dusk Wallet window/u);
+
+  // Cancelling before attempting retry rejects as user cancellation (4001).
+  void root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  await root.press({ action: "popup-blocked-cancel" });
+  assert.equal(slots.sheet.open, false);
+  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled/u);
+
+  // Second attempt: initially blocked, then user allows popups and clicks Continue in Dusk Wallet -> opens window synchronously and dismisses sheet.
+  allowOpen = false;
+  void root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  allowOpen = true;
+  await root.press({ action: "popup-blocked-open" });
+  assert.equal(slots.sheet.open, false);
+  assert.equal(fakePopup.closed, false);
+  // Closing the popup before handshake settles the pending connect cleanly.
+  fakePopup.closed = true;
+  t.mock.timers.tick(500);
+  await settle();
+});
+
+test("outcome_unknown during confirmReview stays visible and stale even if the recipient switches mid-flight or afterwards, and preserves the receipt warning", async (t) => {
+  const { OUTCOME_UNKNOWN_ERROR } = await import("./transfer-view.js");
+  const { setEvmWalletStateForTests } = await import("./evm-wallet.js").catch(() => ({}));
+  void setEvmWalletStateForTests;
+  let releaseSend;
+  const unknownError = () =>
+    new DuskWalletOutcomeUnknownError("Lost connection to Dusk Web Wallet", {
+      data: { method: "dusk_sendTransaction", requestId: "req-99" },
+    });
+  const wallet = {
+    ...duskWallet(ACCOUNT),
+    sendContractCall: () =>
+      new Promise((_resolve, reject) => {
+        releaseSend = () => reject(unknownError());
+      }),
+  };
+  const customServices = {
+    ...services,
+    withdrawals: {
+      request: async () => ({
+        claim: null,
+        decoded: { amountWei: 1_000_000_000_000_000_000n, recipient: { account: ACCOUNT } },
+        request: { contractId: "11".repeat(32), fnArgs: new Uint8Array([1]), fnName: "prove", gas: { limit: 100n, price: 1n } },
+      }),
+    },
+  };
+  let duskListener = null;
+  wallet.subscribe = (fn) => {
+    duskListener = fn;
+    return () => {};
+  };
+
+  const { root, slots } = await openPage(t, `#/transfer/${WITHDRAWAL.hash}`, [WITHDRAWAL], { clock: true, network: customServices, wallet });
+  // Open Prove withdrawal review -> wait for async preparation, then tick past 500ms confirm guard -> confirm
+  await root.press({ action: "withdrawal-prove", id: WITHDRAWAL.id });
+  await waitUntilReviewReady(slots);
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.equal(typeof releaseSend, "function");
+
+  // Simulate the wallet account changing while the send popup is in flight, THEN popup closes with outcome_unknown!
+  wallet.state = { ...wallet.state, selectedProfile: { account: OTHER } };
+  duskListener?.(wallet.state);
+  releaseSend();
+  await settle();
+
+  // Review MUST remain open with OUTCOME_UNKNOWN_ERROR (NOT closed with "Review it again"), Confirm disabled, and receipt preserves the warning!
+  assert.equal(slots.sheet.open, true);
+  assert.equal(slots.sheet.innerHTML.includes(OUTCOME_UNKNOWN_ERROR), true);
+  assert.doesNotMatch(slots.sheet.innerHTML, /Review it again/iu);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"[^>]*disabled/u);
+  assert.equal(slots.main.innerHTML.includes(OUTCOME_UNKNOWN_ERROR), true);
+  assert.doesNotMatch(slots.main.innerHTML, /The proof wasn't sent/iu);
+
+  // Disconnecting or switching to a non-matching account AFTER outcome_unknown STILL must not auto-close the warning or re-enable Confirm!
+  wallet.state = { ...wallet.state, authorized: false, selectedProfile: null };
+  duskListener?.(wallet.state);
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.equal(slots.sheet.innerHTML.includes(OUTCOME_UNKNOWN_ERROR), true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"[^>]*disabled/u);
+});
+
+test("popup-blocked sheet over an open busy review preserves the review on Cancel, Escape, backdrop click, and abort", async (t) => {
+  const { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, encodePopupEnvelope, parsePopupEnvelope } = await import("@dusk/connect/popup");
+  let allowOpen = true;
+  const origWindow = globalThis.window;
+  const walletOrigin = new URL(cfg.dusk.webWalletConnectUrl).origin;
+  const sendFromPopup = (source, msg) => {
+    const ev = new Event("message");
+    Object.defineProperty(ev, "origin", { value: walletOrigin });
+    Object.defineProperty(ev, "source", { value: source });
+    Object.defineProperty(ev, "data", { value: encodePopupEnvelope(msg) });
+    globalThis.window.dispatchEvent(ev);
+  };
+  globalThis.window = Object.assign(new EventTarget(), {
+    clearTimeout: (id) => globalThis.clearTimeout(id),
+    open: () => {
+      if (!allowOpen) return null;
+      const boot = "a1".repeat(16);
+      const win = {
+        closed: false,
+        close() { this.closed = true; },
+        focus() {},
+        postMessage(raw) {
+          const parsed = parsePopupEnvelope(raw);
+          if (!parsed.ok || parsed.msg.type !== "REQ") return;
+          if (parsed.msg.method === "dusk_requestProfiles") {
+            sendFromPopup(win, {
+              boot,
+              ok: true,
+              protocol: POPUP_PROTOCOL_ID,
+              requestId: parsed.msg.requestId,
+              result: [{ account: ACCOUNT, profileId: "profile:0" }],
+              sessionId: parsed.msg.sessionId,
+              state: { authorized: true, chainId: cfg.dusk.chainId, profiles: [{ account: ACCOUNT, profileId: "profile:0" }] },
+              type: "RES",
+              v: POPUP_PROTOCOL_VERSION,
+            });
+          }
+        },
+      };
+      queueMicrotask(() => sendFromPopup(win, { boot, protocol: POPUP_PROTOCOL_ID, type: "READY", v: POPUP_PROTOCOL_VERSION }));
+      return win;
+    },
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  });
+  const { getDuskWallet } = await import("./dusk-wallet.js");
+  t.after(() => {
+    try {
+      const w = getDuskWallet();
+      w.provider?.destroy?.();
+      w.destroy?.();
+    } catch {}
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  useDuskWallet(null);
+  const customServices = {
+    ...services,
+    withdrawals: {
+      request: async () => ({
+        claim: null,
+        decoded: { amountWei: 1_000_000_000_000_000_000n, recipient: { account: ACCOUNT } },
+        request: { contractId: "11".repeat(32), fnArgs: new Uint8Array([1]), fnName: "prove", gas: { limit: 100n, price: 1n } },
+      }),
+    },
+  };
+  const opening = openPage(t, `#/transfer/${WITHDRAWAL.hash}`, [WITHDRAWAL], { clock: true, network: customServices, wallet: null });
+  for (let i = 0; i < 60; i += 1) {
+    await settle();
+    t.mock.timers.tick(100);
+  }
+  const { root, slots } = await opening;
+  // Connect through the real web popup provider so provider state is genuinely authorized on cfg.dusk.chainId.
+  await root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(getDuskWallet().state.selectedProfile?.account, ACCOUNT);
+
+  // Now block popups, open the Prove review sheet, wait for async preparation + Confirm guard, and press Confirm!
+  allowOpen = false;
+  await root.press({ action: "withdrawal-prove", id: WITHDRAWAL.id });
+  await waitUntilReviewReady(slots);
+  t.mock.timers.tick(600);
+
+  // 1) Cancel button dismisses the blocked sheet and restores the review sheet intact!
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  await root.press({ action: "popup-blocked-cancel" });
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.match(slots.sheet.innerHTML, /Cancelled/u);
+
+  // 2) Escape (`cancel` event on dialog) cancels the blocked sheet and restores the review sheet intact!
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  for (const fn of slots.sheet.listeners.cancel ?? []) fn({ preventDefault() {} });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.match(slots.sheet.innerHTML, /Cancelled/u);
+
+  // 3) Backdrop click cancels the blocked sheet and restores the review sheet intact!
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  slots.sheet.closest = () => null;
+  for (const fn of root.listeners.click ?? []) fn({ preventDefault() {}, target: slots.sheet });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+
+  // 4) AbortSignal timeout (`popupBlockedTimeoutMs` expires) aborts requestPopupFromGesture and restores the review sheet intact!
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  t.mock.timers.tick(65_000);
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.doesNotMatch(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
 });

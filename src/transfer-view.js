@@ -7,6 +7,8 @@
 import { claimText, evmAddressOf } from "@dusk-network/networks/duskevm";
 import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/networks/format";
 
+import { isOutcomeUnknownError } from "./dusk-wallet.js";
+
 import {
   clockChangeBetween,
   clockChangeNote,
@@ -81,12 +83,25 @@ export const CONNECT_CANCELLED = "Cancelled in your wallet";
 /** What it says when you reject a later step: the approval before it did go out. */
 export const LATER_STEP_CANCELLED = "Cancelled. The approval stays; it won't ask again";
 
+/** What it says when the Dusk Web Wallet popup closed after a send was dispatched. */
+export const OUTCOME_UNKNOWN_ERROR =
+  "Dusk Wallet closed before confirming whether this transaction was sent. Check your wallet activity or the explorer before trying again.";
+
+/** What it says when the browser or in-app WebView blocked opening the Dusk Web Wallet popup. */
+export const POPUP_BLOCKED_ERROR =
+  "Your browser blocked the Dusk Wallet window. Allow popups for this site, or open this page in Safari or Chrome.";
+
 /** Whether the wallet's user rejected the request (4001), however the wallet wrapped it. */
 export const walletCancelled = (error) =>
   [error?.code, error?.cause?.code, error?.cause?.cause?.code].includes(4001) || error?.name === "UserRejectedRequestError";
 
 /** What a proof or claim that wasn't sent keeps on its transfer: that you cancelled it, or why it failed. */
-export const actionErrorOf = (error) => (walletCancelled(error) ? WALLET_CANCELLED : error?.message ?? String(error));
+export const actionErrorOf = (error) =>
+  walletCancelled(error)
+    ? WALLET_CANCELLED
+    : isOutcomeUnknownError(error)
+      ? OUTCOME_UNKNOWN_ERROR
+      : error?.message ?? String(error);
 
 /**
  * What changed when Dusk Connect sent nothing because Dusk Wallet switched
@@ -104,6 +119,8 @@ export function friendlyWalletError(error, wallet = "dusk") {
   const codes = [error?.code, error?.cause?.code, error?.cause?.cause?.code];
   const name = wallet === "evm" ? "EVM wallet" : "Dusk wallet";
   if (walletCancelled(error)) return WALLET_CANCELLED;
+  if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
+  if (wallet === "dusk" && error?.data?.reason === "popup_blocked") return POPUP_BLOCKED_ERROR;
   const changed = wallet === "dusk" ? duskWalletChanged(error) : "";
   if (changed) return `${changed}. Try again.`;
   if (codes.includes(4100) || /wallet (?:is )?locked/iu.test(error?.message ?? ""))
@@ -565,14 +582,18 @@ export function transferView(entry, { account = "", cfg, locale, name = "", now 
           // What the action's button does: a withdrawal's step, or an escrow's claim.
           command: held ? "escrow-claim" : `withdrawal-${actionKind}`,
           // Rejected in the wallet: that, as the deposit says it. Refused for
-          // its gas: that, since trying again would be refused too.
+          // its gas: that, since trying again would be refused too. Unknown
+          // send outcome: preserve the check-activity/explorer warning so the
+          // receipt never claims nothing was sent.
           failure: !entry.actionError
             ? ""
-            : held && entry.claimFailedHash
-              ? claimFailedLine(entry)
-              : entry.actionError === WALLET_CANCELLED || entry.actionError === WITHDRAWAL_GAS_REFUSAL || held
-                ? held && entry.actionError !== WALLET_CANCELLED ? "The claim wasn't sent. Try again." : entry.actionError
-                : ACTION_FAILURE[entry.stage],
+            : entry.actionError === OUTCOME_UNKNOWN_ERROR
+              ? OUTCOME_UNKNOWN_ERROR
+              : held && entry.claimFailedHash
+                ? claimFailedLine(entry)
+                : entry.actionError === WALLET_CANCELLED || entry.actionError === WITHDRAWAL_GAS_REFUSAL || held
+                  ? held && entry.actionError !== WALLET_CANCELLED ? "The claim wasn't sent. Try again." : entry.actionError
+                  : ACTION_FAILURE[entry.stage],
           kind: actionKind,
           // What it does, and for whom where that's another account.
           label:

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
+
 import { WITHDRAWAL_GAS_REFUSAL } from "./gas.js";
 import {
+  OUTCOME_UNKNOWN_ERROR,
+  POPUP_BLOCKED_ERROR,
   WALLET_CANCELLED,
   actionErrorOf,
   explorerTxUrl,
@@ -253,6 +257,17 @@ test("wallet errors say what happened, naming the wallet", () => {
   assert.match(friendlyWalletError({ code: 4900 }, "evm"), /\bEVM\b/u);
   // Locked and disconnected are told apart.
   assert.notEqual(friendlyWalletError({ code: 4100 }, "evm"), friendlyWalletError({ code: 4900 }, "evm"));
+  // Post-dispatch send popup loss warns to check wallet activity/explorer instead of generic reconnect/retry.
+  const unknown = new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-7" } });
+  assert.equal(friendlyWalletError(unknown, "dusk"), OUTCOME_UNKNOWN_ERROR);
+  assert.equal(friendlyWalletError({ code: 4900, data: { reason: "outcome_unknown" } }, "dusk"), OUTCOME_UNKNOWN_ERROR);
+  assert.equal(actionErrorOf(unknown), OUTCOME_UNKNOWN_ERROR);
+  assert.match(OUTCOME_UNKNOWN_ERROR, /activity|explorer/iu);
+  assert.doesNotMatch(OUTCOME_UNKNOWN_ERROR, /Reconnect it and try again/iu);
+  // A blocked popup explains how to allow popups / open in Safari or Chrome instead of generic disconnect.
+  assert.equal(friendlyWalletError({ code: 4900, data: { reason: "popup_blocked" } }, "dusk"), POPUP_BLOCKED_ERROR);
+  // A plain 4900 disconnect (before dispatch) still prompts to reconnect.
+  assert.match(friendlyWalletError({ code: 4900, data: { reason: "popup_closed" } }, "dusk"), /Reconnect it and try again/u);
 });
 
 test("a rejected proof isn't shown as proven, and promises no claim", () => {
@@ -361,6 +376,20 @@ test("a proof or claim you rejected in your wallet is no failure: it says so, an
   assert.ok(failed.action.failure);
   assert.notEqual(failed.action.failure, WALLET_CANCELLED);
   assert.equal(failed.action.kind, "prove");
+
+  // Unknown send outcome (popup closed after dispatch) is preserved verbatim on prove, finalize, and held Hyperlane claim receipts.
+  for (const stage of ["ready_to_prove", "ready_to_finalize"]) {
+    const unknown = transferView({ ...entry, actionError: OUTCOME_UNKNOWN_ERROR, stage }, { cfg, route: withdrawal });
+    assert.equal(unknown.action.failure, OUTCOME_UNKNOWN_ERROR, stage);
+    assert.doesNotMatch(unknown.action.failure, /wasn't sent/iu);
+  }
+  const hyperlaneIn = { from: { id: "ethereum", kind: "evm" }, id: "sepolia-to-dusk-usdd", mode: "hyperlane", to: { id: "dusk", kind: "dusk" }, token: { decimals: 6, symbol: "USDd" } };
+  const heldUnknown = transferView(
+    { actionError: OUTCOME_UNKNOWN_ERROR, amountLux: "1000000", delivered: true, destination: ACCOUNT, escrow: "held", hash: L2_HASH, status: "pending" },
+    { cfg, route: hyperlaneIn },
+  );
+  assert.equal(heldUnknown.action.failure, OUTCOME_UNKNOWN_ERROR);
+  assert.doesNotMatch(heldUnknown.action.failure, /wasn't sent/iu);
 });
 
 test("a finished transfer out lists what arrived, as the receipt says it, not what was sent", () => {

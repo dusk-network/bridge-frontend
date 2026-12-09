@@ -22,7 +22,7 @@ import { createDiscoveryRuns } from "./discovery-runs.js";
 import { depositRequest } from "./dusk-deposit.js";
 import { confirmedOnDusk } from "./dusk-node.js";
 import { createDuskAdded, createDuskOffer } from "./dusk-offer.js";
-import { createDuskConnection, disconnectDusk, ensureDuskConnected, sendDuskContractCall, sendDuskTransfer } from "./dusk-wallet.js";
+import { createDuskConnection, disconnectDusk, ensureDuskConnected, isOutcomeUnknownError, prepareDuskGesture, sendDuskContractCall, sendDuskTransfer } from "./dusk-wallet.js";
 import { duskEvmNetwork, submitDuskEvmWithdrawal } from "./duskevm-withdrawal.js";
 import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvmState, initializeEvmWallet, subscribeEvmWallet } from "./evm-wallet.js";
 import { fitAmounts } from "./fit.js";
@@ -83,6 +83,7 @@ import {
   header,
   lookupPage,
   networkSheet,
+  popupBlockedSheet,
   receiptPage,
   reviewSheet,
   strip,
@@ -134,6 +135,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     // page other than the card (`showError`): its words, and the transfer it's
     // about, where it's one.
     pageError: null,
+    popupBlocked: null,
+    popupBlockedSubtitle: "",
     sheet: null,
     // A Dusk account followed without a wallet, and its form on My transfers.
     watch: { busy: false, error: "", input: "" },
@@ -1220,7 +1223,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       globalThis.history?.pushState?.({ reviewSheet: true }, "");
     }
     state.sheet = kind;
-    sheetOpener = opener ?? globalThis.document?.activeElement ?? null;
+    if (kind !== "popup-blocked" || !sheetOpener) sheetOpener = opener ?? globalThis.document?.activeElement ?? null;
     renderSheet();
     if (!dialog.open) {
       if (dialog.showModal) dialog.showModal();
@@ -1238,11 +1241,19 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   /** Closed by hand: the review's step in the history goes too. */
   function closeByPerson() {
+    if (state.sheet === "popup-blocked" && state.popupBlocked) {
+      state.popupBlocked.finish(null);
+      return;
+    }
     closeSheet();
     if (globalThis.history?.state?.reviewSheet) globalThis.history.back();
   }
 
   function closeSheet() {
+    if (state.sheet === "popup-blocked" && state.popupBlocked) {
+      state.popupBlocked.finish(null);
+      return;
+    }
     if (reviews.current?.busy) return;
     state.sheet = null;
     reviews.end();
@@ -1254,8 +1265,54 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     sheetOpener = null;
   }
 
+  /**
+   * Shown when the browser blocks opening Dusk Web Wallet's popup (e.g. after
+   * async pre-flight awaits on Safari/iOS or in a mobile in-app WebView).
+   * Preserves any in-flight review sheet underneath.
+   */
+  function requestPopupFromGesture(ctx) {
+    if (ctx?.signal?.aborted) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const prevSheet = state.sheet === "popup-blocked" ? state.popupBlocked?.prevSheet ?? null : state.sheet;
+      const subtitle = state.popupBlockedSubtitle || "Your browser blocked the Dusk Wallet window.";
+      state.popupBlockedSubtitle = "";
+      let settled = false;
+      const finish = (win) => {
+        if (settled) return;
+        settled = true;
+        ctx.signal?.removeEventListener?.("abort", onAbort);
+        if (state.popupBlocked?.finish === finish) state.popupBlocked = null;
+        if (prevSheet === "review" && reviews.current) {
+          state.sheet = "review";
+          renderSheet();
+          const first = dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
+          if (first) {
+            first.setAttribute("tabindex", "-1");
+            first.focus();
+          }
+        } else if (state.sheet === "popup-blocked") {
+          state.sheet = null;
+          if (dialog.open) dialog.close?.();
+          dialog.removeAttribute("open");
+          dialog.innerHTML = "";
+          dialog.className = "sheet";
+          if (sheetOpener?.isConnected) sheetOpener.focus();
+          sheetOpener = null;
+        }
+        resolve(win);
+      };
+      const onAbort = () => finish(null);
+      ctx.signal?.addEventListener?.("abort", onAbort, { once: true });
+      state.popupBlocked = { ctx, error: "", finish, prevSheet, subtitle };
+      openSheet("popup-blocked");
+    });
+  }
+
   function renderSheet() {
-    if (state.sheet === "contracts") {
+    if (state.sheet === "popup-blocked" && state.popupBlocked) {
+      dialog.className = "sheet narrow";
+      dialog.innerHTML = popupBlockedSheet({ error: state.popupBlocked.error, subtitle: state.popupBlocked.subtitle });
+    } else if (state.sheet === "contracts") {
       dialog.className = "sheet wide";
       dialog.innerHTML = contractsSheet({
         badge: names.badge,
@@ -1330,6 +1387,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
    */
   function closeOutdatedReview() {
     const review = reviews.current;
+    // Never auto-close a review whose send outcome is unknown: keep the check-activity/explorer warning visible.
+    if (review?.outcomeUnknown) return;
     const why = state.sheet === "review" && !review?.busy ? reviewOutdated(review) : "";
     if (why) closeReview(why);
   }
@@ -1356,6 +1415,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   /** A step that ended without sending, where its review would send something else now: it closes, saying why. */
   function endIfOutdated(review) {
+    if (review?.outcomeUnknown) return false;
     const why = reviews.current === review ? reviewOutdated(review) : "";
     if (!why) return false;
     review.busy = false;
@@ -1611,6 +1671,11 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (!entry || !route || !services.withdrawals) return;
     // Dusk Wallet signs it: first the wallet, where there's one to choose.
     if (state.dusk?.choices.length) return connectDusk(opener);
+    // Preserve transient user activation on Safari/iOS only if ensureDuskConnected
+    // actually needs an interactive connect or network switch popup.
+    if (!duskAccount() || duskState().chainId !== cfg.dusk.chainId) {
+      prepareDuskGesture({ keepOpenForFlow: true });
+    }
     const view = transferView(entry, { cfg, route, timing: timing() });
     // The price the page quoted the step at: the review and the request use it too.
     const gasPrice = duskGasPrice();
@@ -1923,7 +1988,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           reviews.stepShown();
           return;
         }
-        review.approvalHash = (await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review) })).hash;
+        review.approvalHash = (await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId })).hash;
       }
       review.busyLabel = "Confirming…";
       renderSheet();
@@ -1969,7 +2034,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       return;
     }
     const scanFrom = await headBlock(route.to.id);
-    const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review) });
+    const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
     sent({
       amountLux: review.amountLux.toString(),
       approvalFeeLux: review.approvalHash ? review.approvalFeeLux : undefined,
@@ -1996,6 +2061,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (!route || route.mode !== "hyperlane") return;
     // Dusk Wallet signs it: first the wallet, where there's one to choose, or none connected.
     if (state.dusk?.choices.length || !duskAccount()) return connectDusk(target, from);
+    if (duskState().chainId !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: true });
     const token = route.hyperlane;
     // The account it's held for: the transfer's, known here or by its hash, or else the card's.
     const account = entry ? entry.destination || (entry.recipientHash === duskRecipientHash(duskAccount()) ? duskAccount() : "") : target.dataset.account || duskAccount();
@@ -2075,6 +2141,25 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       return;
     }
     const route = routeOf(review.routeId);
+    const currentStep = review.steps?.[review.current];
+    const waitsExistingApproval = route?.mode === "hyperlane" && currentStep?.kind === "approve" && Boolean(review.approvalHash);
+    const duskSignedStep =
+      !waitsExistingApproval &&
+      (review.kind === "claim" ||
+        review.kind === "prove" ||
+        review.kind === "finalize" ||
+        (review.kind === "send" && route?.signer === "dusk"));
+    // Preserve transient user activation on Safari/iOS before any async pre-flight awaits
+    // (headBlock, recheckApproval, recheckClaim, wallet refresh) and pin expected context.
+    if (duskSignedStep) {
+      prepareDuskGesture({
+        expected: {
+          chainId: cfg.dusk.chainId,
+          ...(review.signer?.account ? { account: review.signer.account } : {}),
+        },
+        keepOpenForFlow: true,
+      });
+    }
     review.busy = true;
     review.error = "";
     renderSheet();
@@ -2116,7 +2201,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           reviews.stepShown();
           return;
         }
-        const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review) });
+        const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
         review.busy = false;
         closeSheet();
         claimWatch.sent(claimKey(review.routeId, review.claimFor), hash);
@@ -2131,7 +2216,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       }
       if (route.mode === "hyperlane") return await confirmHyperlane(review, route);
       if (review.kind === "prove" || review.kind === "finalize") {
-        const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review) });
+        const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
         const entry = state.activity.find((item) => item.id === review.entryId);
         // Recorded for the account the review was for, which signed it.
         setActivity(updateActivity(review.entryId, sentActionPatch(review, hash, proofSubmitterFor)));
@@ -2208,7 +2293,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       const scanFrom = await headBlock(route.mode === "duskevm-deposit" ? "dusk-evm" : route.to.id);
       // The reviewed request, as the account it was reviewed for.
       const send = route.mode === "duskevm-deposit" ? sendDuskContractCall : sendDuskTransfer;
-      const { hash } = await send(review.request, { account: review.signer?.account, beforeSend: unchanged(review) });
+      const { hash } = await send(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
       return sent({
         amountLux: review.amountLux.toString(),
         destination: review.destination,
@@ -2220,9 +2305,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       });
     } catch (error) {
       if (reviews.current === review) {
+        const unknownOutcome = isOutcomeUnknownError(error);
+        if (unknownOutcome) review.outcomeUnknown = true;
         // Stopped before the wallet was asked, or refused as it went, once a
         // switch changed what it would send: it closes, saying why.
-        const why = error?.code === "REVIEW_OUTDATED" ? error.message : reviewOutdated(review);
+        // Never hide an unknown send outcome behind a "review again" close.
+        const why = unknownOutcome ? "" : error?.code === "REVIEW_OUTDATED" ? error.message : reviewOutdated(review);
         if (why) {
           review.busy = false;
           closeReview(why);
@@ -2240,7 +2328,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       }
     } finally {
       // A step that ended without sending, shown again as a fee changed: closed too, once a switch outdated it.
-      if (reviews.current === review && !review.busy) endIfOutdated(review);
+      if (reviews.current === review && !review.busy && !review.outcomeUnknown) endIfOutdated(review);
     }
   }
 
@@ -2298,6 +2386,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         openSheet("wallets", opener);
         return;
       }
+      prepareDuskGesture({ keepOpenForFlow: false });
       await state.dusk.connect();
       forgetConnectRefusal();
     } catch (error) {
@@ -2309,6 +2398,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     closeSheet();
     const from = newAttempt();
     try {
+      if (state.dusk?.isWebPopup) prepareDuskGesture({ keepOpenForFlow: false });
       await state.dusk.connect(id);
     } catch (error) {
       showError(friendlyWalletError(error, "dusk"), from);
@@ -2451,6 +2541,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   function navigate() {
     const next = parseLocation(globalThis.location?.hash);
+    if (state.popupBlocked) state.popupBlocked.finish(null);
     if (state.sheet === "review") closeSheet();
     state.page = next;
     // What the last page said didn't go stays with it.
@@ -2641,7 +2732,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const action = target?.dataset.action;
     if (!action) {
       // A click on the dialog's backdrop closes it.
-      if (event.target === dialog && !reviews.current?.busy) closeByPerson();
+      if (event.target === dialog && (state.sheet === "popup-blocked" || !reviews.current?.busy)) closeByPerson();
       return;
     }
     const actions = {
@@ -2661,6 +2752,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       "dusk-disconnect": async () => {
         closeSheet();
         const from = newAttempt();
+        prepareDuskGesture({ keepOpenForFlow: false });
         const failed = await disconnectDusk(state.dusk);
         if (failed) return showError(failed, from);
         announce("Dusk Wallet is disconnected.");
@@ -2670,11 +2762,29 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         closeSheet();
         const from = newAttempt();
         // The wallet asks which profile again once this page let go of this one, and only then.
+        const webPopup = Boolean(state.dusk?.isWebPopup);
+        prepareDuskGesture({ keepOpenForFlow: false });
         const failed = await disconnectDusk(state.dusk);
         if (failed) return showError(failed, from);
-        await connectDusk(target, from);
+        if (webPopup) state.popupBlockedSubtitle = "Dusk Wallet disconnected. Press below to choose another profile.";
+        try {
+          await connectDusk(target, from);
+        } finally {
+          state.popupBlockedSubtitle = "";
+        }
         render();
       },
+      "popup-blocked-open": () => {
+        const blocked = state.popupBlocked;
+        if (!blocked) return;
+        // Synchronous inside the click handler to preserve transient user activation on Safari/iOS.
+        const win = blocked.ctx.open();
+        if (win) return blocked.finish(win);
+        blocked.error =
+          "Your browser still blocked the Dusk Wallet window. Allow popups for this site, or open this page in Safari or Chrome.";
+        renderSheet();
+      },
+      "popup-blocked-cancel": () => state.popupBlocked?.finish(null),
       "connect-dusk": () => connectDusk(target),
       "connect-evm": connectEvm,
       "discover-more": () => discover({ more: true }),
@@ -2819,6 +2929,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   globalThis.addEventListener?.("hashchange", navigate);
   // A phone's Back from a review: its step in the history is gone, so it closes.
   globalThis.addEventListener?.("popstate", () => {
+    if (state.popupBlocked) state.popupBlocked.finish(null);
     if (state.sheet === "review" && !globalThis.history?.state?.reviewSheet) closeSheet();
   });
 
@@ -2879,7 +2990,14 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         if (entry.status === "pending" && entry.pendingAction === "claim" && entry.pendingHash && entry.recipientHash) claimWatch.resume(claimKey(entry.routeId, entry.recipientHash), entry.pendingHash, entry.pendingAt);
       if (state.page.page === "transfer") void openReceipt(state.page.hash);
       watchEscrow();
-      const [dusk] = await Promise.all([createDuskConnection().catch(() => null), initializeEvmWallet().catch(() => getEvmState())]);
+      const [dusk] = await Promise.all([
+        createDuskConnection({
+          allowLocalHttp: cfg.dusk.webWalletAllowLocalHttp,
+          connectUrl: cfg.dusk.webWalletConnectUrl,
+          onPopupBlocked: requestPopupFromGesture,
+        }).catch(() => null),
+        initializeEvmWallet().catch(() => getEvmState()),
+      ]);
       state.dusk = dusk;
       dusk?.subscribe((next) => {
         const previous = state.duskState.selectedProfile?.account ?? null;

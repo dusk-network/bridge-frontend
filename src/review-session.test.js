@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DuskSdkError } from "@dusk/connect";
+import { DuskSdkError, DuskWalletOutcomeUnknownError } from "@dusk/connect";
 
 import { rebuilding } from "./hyperlane-review.js";
 import { SIGNER_MOVED, createReviewSession, notSent, sameSigner, sentActionPatch } from "./review-session.js";
 import { NOT_SENT, partsOf, textOf } from "./pages.fixtures.js";
-import { LATER_STEP_CANCELLED, PUBLIC_LINE, WALLET_CANCELLED, friendlyWalletError } from "./transfer-view.js";
+import { LATER_STEP_CANCELLED, OUTCOME_UNKNOWN_ERROR, PUBLIC_LINE, WALLET_CANCELLED, friendlyWalletError } from "./transfer-view.js";
 import { reviewSheet } from "./views.js";
 
 test("a request prepared for a closed review never fills the next one, even on the same route", async () => {
@@ -119,6 +119,18 @@ test("a send Dusk Connect refused because Dusk Wallet changed network or account
   assert.notEqual(network.error, session.error);
   // Any other refusal leaves the review as it was.
   assert.equal(notSent({ busy: true }, new DuskSdkError("Wallet network changed", { data: { reason: "other" } }), { announce: () => {} }).stale, undefined);
+
+  // Post-dispatch popup disconnect (outcome_unknown) marks the review stale so Confirm can't be blindly re-clicked,
+  // and never claims "nothing was sent".
+  const unknownSaid = [];
+  const unknown = notSent(
+    { busy: true },
+    new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-9" } }),
+    { announce: (text) => unknownSaid.push(text) },
+  );
+  assert.deepEqual([unknown.busy, unknown.stale, unknown.error], [false, true, OUTCOME_UNKNOWN_ERROR]);
+  assert.deepEqual(unknownSaid, [OUTCOME_UNKNOWN_ERROR]);
+  assert.doesNotMatch(unknown.error, NOT_SENT);
 });
 
 test("Confirm takes no click in the moment a review comes up, nor its next step, and takes one half a second on", () => {

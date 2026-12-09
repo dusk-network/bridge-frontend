@@ -784,6 +784,13 @@ export function walletsSheet(vm) {
   <div class="sheet-body"><ul class="group wallets">${rows}</ul></div>`;
 }
 
+/** Shown when the browser blocks opening Dusk Web Wallet's popup window. */
+export function popupBlockedSheet({ error = "", subtitle = "Your browser blocked the Dusk Wallet window." } = {}) {
+  return `<div class="sheet-head"><div><h2 id="sheet-title">Continue in Dusk Wallet</h2><p class="sub">${html(subtitle)}</p></div><button type="button" class="icon-btn round" data-action="popup-blocked-cancel" aria-label="Close">${icon("close")}</button></div>
+  <div class="sheet-body"><p class="note">${icon("info")}<span>Press below to open Dusk Wallet and finish. In a mobile in-app browser, open this page in Safari or Chrome if the window won't open.</span></p></div>
+  <div class="sheet-foot">${error ? messageLine(error) : ""}<div class="btn-pair"><button type="button" class="btn sec" data-action="popup-blocked-cancel">Cancel</button><button type="button" class="btn pri" data-action="popup-blocked-open">Continue in Dusk Wallet</button></div></div>`;
+}
+
 /** The network badge's sheet: its chains, and the other network's bridge where there's one. */
 export function networkSheet(vm) {
   const other = vm.otherSite

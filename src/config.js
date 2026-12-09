@@ -193,15 +193,36 @@ function withDeploymentRoutes(net, { evmNetworks, service }) {
   return JSON.stringify(routes) === JSON.stringify(net.routes) ? net : { ...net, routes };
 }
 
+function parseHttpUrl(raw) {
+  if (!raw || raw.toLowerCase() === NONE) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadConfig() {
   const requested = value("VITE_BRIDGE_PROFILE", "mainnet").toLowerCase();
   const profile = requested === "testnet" ? "testnet" : "mainnet";
   const net = networks[profile];
 
+  const defaultWebWalletConnect = net.apps?.wallet ? `${String(net.apps.wallet).replace(/\/+$/u, "")}/connect.html` : "";
+  const webWalletConnectRaw = value("VITE_DUSK_WEB_WALLET_CONNECT_URL", defaultWebWalletConnect);
+  const parsedWebWalletUrl = parseHttpUrl(webWalletConnectRaw);
+  const webWalletConnectUrl =
+    parsedWebWalletUrl && !(profile === "mainnet" && /testnet|sepolia/iu.test(parsedWebWalletUrl.hostname))
+      ? webWalletConnectRaw
+      : "";
+  const webWalletAllowLocalHttp = value("VITE_DUSK_WEB_WALLET_ALLOW_LOCAL_HTTP").toLowerCase() === "true";
+
   const dusk = Object.freeze({
     chainId: value("VITE_DUSK_CHAIN_ID", `dusk:${net.chainId}`),
     explorerUrl: value("VITE_DUSK_EXPLORER_URL", net.apps.explorer),
     nodeUrl: value("VITE_DUSK_NODE_URL", net.urls.node),
+    webWalletAllowLocalHttp,
+    webWalletConnectUrl,
   });
 
   // The chains this network's routes reach; a deployment can change their
