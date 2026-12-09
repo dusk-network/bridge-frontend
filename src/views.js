@@ -11,7 +11,16 @@ import { formatContractId, formatEvmAddress } from "@dusk-network/networks/forma
 import { NOTICE_WORDS } from "./arrival-notice.js";
 import { GLYPH, chainMark, icon, pairMark } from "./icons.js";
 import { REVIEW_CLOSED } from "./review-session.js";
-import { CONNECT_CANCELLED, CONTRACT_RECIPIENT, LATER_STEP_CANCELLED, WALLET_CANCELLED, html, short } from "./transfer-view.js";
+import {
+  CONNECT_CANCELLED,
+  CONTRACT_RECIPIENT,
+  LATER_STEP_CANCELLED,
+  OUTCOME_UNKNOWN_ERROR,
+  POPUP_BLOCKED_CANCELLED,
+  WALLET_CANCELLED,
+  html,
+  short,
+} from "./transfer-view.js";
 
 /** The faces of a Copy button: its icon or words, then what it shows once it copied (copied.js). */
 export const copyFaces = (face, copied) =>
@@ -64,9 +73,11 @@ const statusPill = (status, word) =>
  * your wallet. `live` announces it as it appears, as the review and the card do.
  */
 export const messageLine = (text, { live = true } = {}) =>
-  [CONNECT_CANCELLED, LATER_STEP_CANCELLED, WALLET_CANCELLED, ...Object.values(REVIEW_CLOSED)].includes(text)
+  [CONNECT_CANCELLED, LATER_STEP_CANCELLED, POPUP_BLOCKED_CANCELLED, WALLET_CANCELLED, ...Object.values(REVIEW_CLOSED)].includes(text)
     ? `<p class="message"${live ? ' role="status"' : ""}>${html(text)}</p>`
-    : `<p class="message error"${live ? ' role="alert"' : ""}>${html(text)}</p>`;
+    : text === OUTCOME_UNKNOWN_ERROR
+      ? `<p class="message warn"${live ? ' role="alert"' : ""}>${html(text)}</p>`
+      : `<p class="message error"${live ? ' role="alert"' : ""}>${html(text)}</p>`;
 
 /**
  * On a page other than the card, why a wallet's connect or disconnect, or a
@@ -538,9 +549,16 @@ export function reviewSheet(vm) {
     ${split || preview ? `<details class="wl-more"><summary>Details</summary>${split}${preview}</details>` : ""}
     ${callRows ? `<details class="wl-more"><summary>${CALL_TITLE}</summary>${callRows}</details>` : ""}
   </div>`;
+  const outcomeMeta =
+    vm.outcomeUnknown && vm.outcomeHash
+      ? `<p class="outcome-hash"><span class="t2">Transaction ID</span> <code class="mono" title="${html(vm.outcomeHash)}">${html(short(vm.outcomeHash))}</code>${copyButton(vm.outcomeHash, "Transaction ID")}${explorerLink(vm.outcomeHref, "Transaction in the explorer")}</p>`
+      : "";
+  const footButtons = vm.outcomeUnknown
+    ? `<div class="btn-pair"><button type="button" class="btn ${vm.outcomeReceiptHref ? "sec" : "pri"}" data-action="close-sheet">Close</button>${vm.outcomeReceiptHref ? `<button type="button" class="btn pri" data-action="view-outcome" data-href="${html(vm.outcomeReceiptHref)}">View transfer</button>` : ""}</div>`
+    : `<div class="btn-pair"><button type="button" class="btn sec" data-action="close-sheet">Cancel</button><button type="button" class="btn pri" data-action="confirm" ${vm.canConfirm ? "" : "disabled"}><span class="lbl">${wholeNumbers(vm.confirmLabel, ".sheet-foot")}</span>${vm.stepOf ? `<span class="of"><span class="sr-only">, step </span>${vm.stepOf.at} of ${vm.stepOf.of}</span>` : ""}</button></div>`;
   return `<div class="sheet-head"><div><h2 id="sheet-title">Review</h2>${vm.sub ? `<p class="sub">${html(vm.sub)}</p>` : ""}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close the review">${icon("close")}</button></div>
   ${body}
-  <div class="sheet-foot">${vm.error ? messageLine(vm.error) : ""}<div class="btn-pair"><button type="button" class="btn sec" data-action="close-sheet">Cancel</button><button type="button" class="btn pri" data-action="confirm" ${vm.canConfirm ? "" : "disabled"}><span class="lbl">${wholeNumbers(vm.confirmLabel, ".sheet-foot")}</span>${vm.stepOf ? `<span class="of"><span class="sr-only">, step </span>${vm.stepOf.at} of ${vm.stepOf.of}</span>` : ""}</button></div></div>`;
+  <div class="sheet-foot">${vm.error ? messageLine(vm.error) : ""}${outcomeMeta}${footButtons}</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -578,9 +596,9 @@ const backLink = `<a class="bk" href="#/transfers">${icon("back")}Activity</a>`;
 
 export function receiptPage(vm) {
   if (vm.loading)
-    return `<main class="col" id="main" tabindex="-1"><div class="topbar">${backLink}<h1 class="ti">Transfer</h1></div>${pageMessage(vm.pageError)}<p class="t2" role="status">${waiting(vm.loading)}</p></main>`;
+    return `<main class="col" id="main" tabindex="-1"><div class="topbar">${backLink}<h1 class="ti" id="receipt-title" tabindex="-1">Transfer</h1></div>${pageMessage(vm.pageError)}<p class="t2" role="status">${waiting(vm.loading)}</p></main>`;
   if (vm.missing)
-    return `<main class="col" id="main" tabindex="-1"><div class="topbar">${backLink}<h1 class="ti">Transfer</h1></div>${pageMessage(vm.pageError)}<div class="group pad"><p>${html(vm.missing)}</p><p class="small t2"><code class="mono wrap">${html(vm.hash)}</code></p></div><p class="links-row"><a class="lnk" href="#/lookup">Look up another ${icon("search")}</a></p></main>`;
+    return `<main class="col" id="main" tabindex="-1"><div class="topbar">${backLink}<h1 class="ti" id="receipt-title" tabindex="-1">Transfer</h1></div>${pageMessage(vm.pageError)}<div class="group pad"><p>${html(vm.missing)}</p><p class="small t2"><code class="mono wrap">${html(vm.hash)}</code></p></div><p class="links-row"><a class="lnk" href="#/lookup">Look up another ${icon("search")}</a></p></main>`;
   const view = vm.view;
   // When it can be claimed: "Claim from …" or "Claim from about …", counted
   // down. Late, the date is only the soonest and moves on each check: the
@@ -616,7 +634,7 @@ export function receiptPage(vm) {
       <div class="topbar">${backLink}</div>
       <div class="hero">
         <div class="okc ${view.status}" aria-hidden="true">${view.status === "completed" ? icon("check") : view.status === "failed" ? icon("close") : pairMark(view.pair[0], view.pair[1])}</div>
-        <h1 class="t">${wholeNumbers(view.title, ".t")}</h1>
+        <h1 class="t" id="receipt-title" tabindex="-1">${wholeNumbers(view.title, ".t")}</h1>
         ${vm.fromTo ? `<p class="l">${vm.fromTo}</p>` : ""}
         <div class="pl" role="status">${statusPill(view.status, view.statusWord)}${vm.caption ? `<span class="cap">${html(vm.caption)}</span>` : ""}</div>
       </div>
@@ -765,6 +783,13 @@ export function walletsSheet(vm) {
     .join("");
   return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${vm.wallets.length > 1 ? "" : `<p class="sub">The wallet you used here before isn't installed.</p>`}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
   <div class="sheet-body"><ul class="group wallets">${rows}</ul></div>`;
+}
+
+/** Shown when the browser blocks opening Dusk Web Wallet's popup window. */
+export function popupBlockedSheet({ error = "", subtitle = "Your browser blocked the Dusk Wallet window." } = {}) {
+  return `<div class="sheet-head"><div><h2 id="sheet-title">Continue in Dusk Wallet</h2><p class="sub">${html(subtitle)}</p></div><button type="button" class="icon-btn round" data-action="popup-blocked-cancel" aria-label="Close">${icon("close")}</button></div>
+  <div class="sheet-body"><p class="note">${icon("info")}<span>Press below to open Dusk Wallet and finish. In a mobile in-app browser, open this page in Safari or Chrome if the window won't open.</span></p></div>
+  <div class="sheet-foot">${error ? messageLine(error) : ""}<div class="btn-pair"><button type="button" class="btn sec" data-action="popup-blocked-cancel">Cancel</button><button type="button" class="btn pri" data-action="popup-blocked-open">Continue in Dusk Wallet</button></div></div>`;
 }
 
 /** The network badge's sheet: its chains, and the other network's bridge where there's one. */

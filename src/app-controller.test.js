@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
 import { networks } from "@dusk-network/networks";
 
 // The page as testnet's site runs it, with its settings from deployments.json:
@@ -53,9 +54,28 @@ const WITHDRAWAL = {
   withdrawalGas: "519542",
 };
 
+/** Real wall-clock timer preserved before any test mocks `setTimeout`. */
+const realSetTimeout = globalThis.setTimeout;
+
 /** Lets what's under way finish: wallet and network answers, each a promise away. */
 async function settle() {
   for (let turn = 0; turn < 30; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** Waits for async review preparation (including WebCrypto digest on libuv) to finish before ticking the Confirm guard. */
+async function waitUntilReviewReady(slots) {
+  for (let i = 0; i < 200; i += 1) {
+    if (
+      slots.sheet.open &&
+      /data-action="confirm"/u.test(slots.sheet.innerHTML) &&
+      !/data-action="confirm"[^>]*disabled/u.test(slots.sheet.innerHTML) &&
+      !slots.sheet.innerHTML.includes("Preparing…")
+    ) {
+      return;
+    }
+    await new Promise((resolve) => realSetTimeout(resolve, 5));
+  }
+  throw new Error("Timed out waiting for review step to become ready");
 }
 
 /** What the controller draws into and listens on: the slots it looks up, the page's live region and sheet among them. */
@@ -1185,4 +1205,423 @@ test("focus moving moves the card's button on the next frame, so a tap on it whi
   assert.equal(inset(), "190px");
   nextFrame();
   assert.equal(inset(), "0px");
+});
+
+test("when Dusk Web Wallet's popup is blocked, the Continue in Dusk Wallet sheet retries synchronously on click and cancels cleanly", async (t) => {
+  let openAttempts = 0;
+  let allowOpen = false;
+  const fakePopup = { closed: false, close() { this.closed = true; }, focus() {}, postMessage() {} };
+  const origWindow = globalThis.window;
+  globalThis.window = Object.assign(new EventTarget(), {
+    clearTimeout: (id) => globalThis.clearTimeout(id),
+    open: () => {
+      openAttempts += 1;
+      return allowOpen ? fakePopup : null;
+    },
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  });
+  const { getDuskWallet } = await import("./dusk-wallet.js");
+  t.after(() => {
+    try {
+      const w = getDuskWallet();
+      w.provider?.destroy?.();
+      w.destroy?.();
+    } catch {}
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  // Exercise the controller directly with no extension installed so createDuskConnection activates the real web popup fallback.
+  useDuskWallet(null);
+  const opening = openPage(t, "#/move/dusk-to-dusk-evm", [], { clock: true, wallet: null });
+  // Advance mocked discovery clock/timers so waitForDuskProviders finishes and activates the fallback provider.
+  for (let i = 0; i < 60; i += 1) {
+    await settle();
+    t.mock.timers.tick(100);
+  }
+  const { root, slots } = await opening;
+  // Trigger connect-dusk -> real @dusk/connect web popup provider tries window.open (returns null) -> opens popup-blocked sheet.
+  void root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  assert.match(slots.sheet.innerHTML, /data-action="popup-blocked-open"/u);
+
+  // First click still blocked (e.g. in-app WebView): keeps sheet open and explains how to proceed.
+  const attemptsBeforeRetry = openAttempts;
+  await root.press({ action: "popup-blocked-open" });
+  assert.equal(openAttempts, attemptsBeforeRetry + 1);
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /still blocked/u);
+
+  // Cancelling after a blocked retry resolves null -> @dusk/connect rejects with popup_blocked -> card gives clear popup guidance.
+  await root.press({ action: "popup-blocked-cancel" });
+  assert.equal(slots.sheet.open, false);
+  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /blocked the Dusk Wallet window/u);
+
+  // Cancelling before attempting retry rejects as user cancellation (4001).
+  void root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  await root.press({ action: "popup-blocked-cancel" });
+  assert.equal(slots.sheet.open, false);
+  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled/u);
+
+  // Second attempt: initially blocked, then user allows popups and clicks Continue in Dusk Wallet -> opens window synchronously and dismisses sheet.
+  allowOpen = false;
+  void root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  allowOpen = true;
+  await root.press({ action: "popup-blocked-open" });
+  assert.equal(slots.sheet.open, false);
+  assert.equal(fakePopup.closed, false);
+  // Closing the popup before handshake settles the pending connect cleanly.
+  fakePopup.closed = true;
+  t.mock.timers.tick(500);
+  await settle();
+});
+
+test("outcome_unknown during confirmReview stays visible and stale even if the recipient switches mid-flight or afterwards, and preserves the receipt warning", async (t) => {
+  const { OUTCOME_UNKNOWN_ERROR, html } = await import("./transfer-view.js");
+  const { setEvmWalletStateForTests } = await import("./evm-wallet.js").catch(() => ({}));
+  void setEvmWalletStateForTests;
+  let releaseSend;
+  const unknownError = () =>
+    new DuskWalletOutcomeUnknownError("Lost connection to Dusk Web Wallet", {
+      data: { method: "dusk_sendTransaction", requestId: "req-99" },
+    });
+  const wallet = {
+    ...duskWallet(ACCOUNT),
+    sendContractCall: () =>
+      new Promise((_resolve, reject) => {
+        releaseSend = () => reject(unknownError());
+      }),
+  };
+  const customServices = {
+    ...services,
+    withdrawals: {
+      request: async () => ({
+        claim: null,
+        decoded: { amountWei: 1_000_000_000_000_000_000n, recipient: { account: ACCOUNT } },
+        request: { contractId: "11".repeat(32), fnArgs: new Uint8Array([1]), fnName: "prove", gas: { limit: 100n, price: 1n } },
+      }),
+    },
+  };
+  let duskListener = null;
+  wallet.subscribe = (fn) => {
+    duskListener = fn;
+    return () => {};
+  };
+
+  const { root, slots } = await openPage(t, `#/transfer/${WITHDRAWAL.hash}`, [WITHDRAWAL], { clock: true, network: customServices, wallet });
+  // Open Prove withdrawal review -> wait for async preparation, then tick past 500ms confirm guard -> confirm
+  await root.press({ action: "withdrawal-prove", id: WITHDRAWAL.id });
+  await waitUntilReviewReady(slots);
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.equal(typeof releaseSend, "function");
+
+  // Simulate the wallet account changing while the send popup is in flight, THEN popup closes with outcome_unknown!
+  wallet.state = { ...wallet.state, selectedProfile: { account: OTHER } };
+  duskListener?.(wallet.state);
+  releaseSend();
+  await settle();
+
+  // Review MUST remain open with OUTCOME_UNKNOWN_ERROR (NOT closed with "Review it again"), no Confirm button (replaced with Close + View transfer linking to the withdrawal's own hash), and receipt preserves the warning!
+  assert.equal(slots.sheet.open, true);
+  assert.equal(slots.sheet.innerHTML.includes(html(OUTCOME_UNKNOWN_ERROR)), true);
+  assert.match(slots.sheet.innerHTML, /class="message warn"/u);
+  assert.doesNotMatch(slots.sheet.innerHTML, /Review it again/iu);
+  assert.doesNotMatch(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.match(slots.sheet.innerHTML, new RegExp(`data-action="view-outcome"[^>]*data-href="#/transfer/${WITHDRAWAL.hash}"`, "u"));
+  assert.equal(slots.main.innerHTML.includes(html(OUTCOME_UNKNOWN_ERROR)), true);
+  assert.doesNotMatch(slots.main.innerHTML, /The proof wasn't sent/iu);
+
+  // Disconnecting or switching to a non-matching account AFTER outcome_unknown STILL must not auto-close the warning or restore Confirm!
+  wallet.state = { ...wallet.state, authorized: false, selectedProfile: null };
+  duskListener?.(wallet.state);
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.equal(slots.sheet.innerHTML.includes(html(OUTCOME_UNKNOWN_ERROR)), true);
+  assert.doesNotMatch(slots.sheet.innerHTML, /data-action="confirm"/u);
+});
+
+test("popup-blocked sheet over an open busy review preserves the review on Cancel, Escape, backdrop click, and abort", async (t) => {
+  const { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, encodePopupEnvelope, parsePopupEnvelope } = await import("@dusk/connect/popup");
+  let allowOpen = true;
+  const origWindow = globalThis.window;
+  const walletOrigin = new URL(cfg.dusk.webWalletConnectUrl).origin;
+  const sendFromPopup = (source, msg) => {
+    const ev = new Event("message");
+    Object.defineProperty(ev, "origin", { value: walletOrigin });
+    Object.defineProperty(ev, "source", { value: source });
+    Object.defineProperty(ev, "data", { value: encodePopupEnvelope(msg) });
+    globalThis.window.dispatchEvent(ev);
+  };
+  globalThis.window = Object.assign(new EventTarget(), {
+    clearTimeout: (id) => globalThis.clearTimeout(id),
+    open: () => {
+      if (!allowOpen) return null;
+      const boot = "a1".repeat(16);
+      const win = {
+        closed: false,
+        close() { this.closed = true; },
+        focus() {},
+        postMessage(raw) {
+          const parsed = parsePopupEnvelope(raw);
+          if (!parsed.ok || parsed.msg.type !== "REQ") return;
+          if (parsed.msg.method === "dusk_requestProfiles") {
+            sendFromPopup(win, {
+              boot,
+              ok: true,
+              protocol: POPUP_PROTOCOL_ID,
+              requestId: parsed.msg.requestId,
+              result: [{ account: ACCOUNT, profileId: "profile:0" }],
+              sessionId: parsed.msg.sessionId,
+              state: { authorized: true, chainId: cfg.dusk.chainId, profiles: [{ account: ACCOUNT, profileId: "profile:0" }] },
+              type: "RES",
+              v: POPUP_PROTOCOL_VERSION,
+            });
+          }
+        },
+      };
+      queueMicrotask(() => sendFromPopup(win, { boot, protocol: POPUP_PROTOCOL_ID, type: "READY", v: POPUP_PROTOCOL_VERSION }));
+      return win;
+    },
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  });
+  const { getDuskWallet } = await import("./dusk-wallet.js");
+  t.after(() => {
+    try {
+      const w = getDuskWallet();
+      w.provider?.destroy?.();
+      w.destroy?.();
+    } catch {}
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+  });
+
+  useDuskWallet(null);
+  const customServices = {
+    ...services,
+    withdrawals: {
+      request: async () => ({
+        claim: null,
+        decoded: { amountWei: 1_000_000_000_000_000_000n, recipient: { account: ACCOUNT } },
+        request: { contractId: "11".repeat(32), fnArgs: new Uint8Array([1]), fnName: "prove", gas: { limit: 100n, price: 1n } },
+      }),
+    },
+  };
+  const opening = openPage(t, `#/transfer/${WITHDRAWAL.hash}`, [WITHDRAWAL], { clock: true, network: customServices, wallet: null });
+  for (let i = 0; i < 60; i += 1) {
+    await settle();
+    t.mock.timers.tick(100);
+  }
+  const { root, slots } = await opening;
+  // Connect through the real web popup provider so provider state is genuinely authorized on cfg.dusk.chainId.
+  await root.press({ action: "connect-dusk" });
+  await settle();
+  assert.equal(getDuskWallet().state.selectedProfile?.account, ACCOUNT);
+
+  // Now block popups, open the Prove review sheet, wait for async preparation + Confirm guard, and press Confirm!
+  allowOpen = false;
+  await root.press({ action: "withdrawal-prove", id: WITHDRAWAL.id });
+  await waitUntilReviewReady(slots);
+  t.mock.timers.tick(600);
+
+  // 1) Cancel button dismisses the blocked sheet and restores the review sheet intact!
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  await root.press({ action: "popup-blocked-cancel" });
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.match(slots.sheet.innerHTML, /Cancelled\. Dusk Wallet wasn(?:'|&#039;)t opened\./u);
+  assert.doesNotMatch(slots.sheet.innerHTML, /Cancelled in your wallet/u);
+
+  // 2) Escape (`cancel` event on dialog) cancels the blocked sheet and restores the review sheet intact!
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  for (const fn of slots.sheet.listeners.cancel ?? []) fn({ preventDefault() {} });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.match(slots.sheet.innerHTML, /Cancelled\. Dusk Wallet wasn(?:'|&#039;)t opened\./u);
+  assert.doesNotMatch(slots.sheet.innerHTML, /Cancelled in your wallet/u);
+
+  // 3) Backdrop click cancels the blocked sheet and restores the review sheet intact!
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  slots.sheet.closest = () => null;
+  for (const fn of root.listeners.click ?? []) fn({ preventDefault() {}, target: slots.sheet });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+
+  // 4) AbortSignal timeout (`popupBlockedTimeoutMs` expires) aborts requestPopupFromGesture and restores the review sheet intact!
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.match(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+  t.mock.timers.tick(65_000);
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /data-action="confirm"/u);
+  assert.doesNotMatch(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
+});
+
+test("clicking Connect during Dusk probe waits for state.dusk instead of returning silently", async (t) => {
+  // Delayed wallet.ready() + click Connect before start() resolves -> connects cleanly without silently returning.
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const items = new Map([[`dusk-bridge:activity:v2:${cfg.profile}`, "[]"]]);
+  globalThis.localStorage = { getItem: (k) => items.get(k) ?? null, removeItem: (k) => items.delete(k), setItem: (k, v) => items.set(k, String(v)) };
+  globalThis.location = { hash: "#/", origin: "https://bridge.example", pathname: "/" };
+  globalThis.document = { activeElement: null, addEventListener: () => {}, hasFocus: () => true, visibilityState: "visible" };
+  globalThis.addEventListener = () => {};
+  t.after(() => {
+    delete globalThis.localStorage;
+    delete globalThis.location;
+    delete globalThis.document;
+    delete globalThis.addEventListener;
+  });
+
+  let releaseReady;
+  let connectCalls = 0;
+  const slowWallet = {
+    ...duskWallet(""),
+    connect: async () => {
+      connectCalls += 1;
+      return [{ account: ACCOUNT, profileId: "p0" }];
+    },
+    ready: () => new Promise((r) => { releaseReady = r; }),
+  };
+  useDuskWallet(slowWallet);
+  const cfgWithWeb = { ...cfg, dusk: { ...cfg.dusk, webWalletConnectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" } };
+  const page1 = pageRoot();
+  const startP = createAppController(page1.root, { cfg: cfgWithWeb, routes, services }).start();
+  // Before probe resolves, Connect Dusk Wallet is already rendered (no 2s "Get Dusk Wallet" flash)
+  assert.match(page1.slots.header.innerHTML, /Connect Dusk Wallet/u);
+  const earlyClick = page1.root.press({ action: "connect-dusk" });
+  releaseReady();
+  await earlyClick;
+  await startP;
+  assert.equal(connectCalls, 1);
+});
+
+test("fresh send outcome_unknown with error.data.hash persists Activity using review.signer and links to its receipt", async (t) => {
+  const txHash = "de".repeat(32);
+  let releaseSend;
+  const sendWallet = {
+    ...duskWallet(ACCOUNT),
+    sendContractCall: () =>
+      new Promise((_, reject) => {
+        releaseSend = () =>
+          reject(new DuskWalletOutcomeUnknownError("Unclear", { data: { hash: txHash, method: "dusk_sendTransaction", reason: "outcome_unknown" } }));
+      }),
+  };
+  let duskSub;
+  sendWallet.subscribe = (fn) => { duskSub = fn; return () => {}; };
+  const depositServices = {
+    ...services,
+    node: {
+      ...services.node,
+      publicBalance: async () => 50_000_000_000n,
+    },
+    rpc: async () => "0x1",
+  };
+  const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { clock: true, network: depositServices, wallet: sendWallet });
+  for (const fn of root.listeners.input ?? []) fn({ target: { classList: { contains: () => false }, name: "amount", value: "1" } });
+  await settle();
+  for (const fn of root.listeners.input ?? []) fn({ target: { classList: { contains: () => false }, name: "recipient", value: EVM } });
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  await root.press({ action: "review" });
+  await waitUntilReviewReady(slots);
+  t.mock.timers.tick(600);
+  void root.press({ action: "confirm" });
+  await settle();
+  assert.equal(typeof releaseSend, "function");
+  // Switch active account mid-flight before error lands to verify recorded sender is review.signer (ACCOUNT), not OTHER!
+  sendWallet.state = { ...sendWallet.state, selectedProfile: { account: OTHER } };
+  duskSub?.(sendWallet.state);
+  releaseSend();
+  await settle();
+  assert.match(slots.sheet.innerHTML, new RegExp(`data-action="view-outcome"[^>]*data-href="#/transfer/${txHash}"`, "u"));
+  assert.match(slots.sheet.innerHTML, new RegExp(txHash.slice(0, 6), "u"));
+  const stored = JSON.parse(globalThis.localStorage.getItem(`dusk-bridge:activity:v2:${cfg.profile}`) ?? "[]");
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].hash, txHash);
+  assert.equal(stored[0].sender, ACCOUNT);
+});
+
+test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane approve step never records a phantom transfer", async (t) => {
+  const txHash = "ef".repeat(32);
+  const claimWallet = {
+    ...duskWallet(ACCOUNT),
+    sendContractCall: async () => {
+      throw new DuskWalletOutcomeUnknownError("Unclear", { data: { hash: txHash, method: "dusk_sendTransaction", reason: "outcome_unknown" } });
+    },
+  };
+  const claimServices = {
+    ...services,
+    hyperlane: {
+      allowance: async () => 0n,
+      checkMailbox: async () => {},
+      checkRoute: async () => {},
+      dispatchFee: async () => 1_000_000n,
+      escrow: async (_hash, list) => (list ?? cfg.hyperlane.tokens).map((token) => ({ pending: 50_000_000n, registered: false, token })),
+      evmState: async () => null,
+      paused: async () => false,
+      tokenBalance: async () => 100_000_000n,
+      transferGas: async () => null,
+    },
+    node: {
+      ...services.node,
+      accountBalance: async () => 50_000_000_000n,
+      publicBalance: async () => 50_000_000_000n,
+    },
+    rpc: async () => "0x1",
+  };
+  // 1) Card-level escrow claim (entryId: null, amountLux: held) -> must NOT record a phantom transfer
+  const { root, slots } = await openPage(t, "#/move/sepolia-to-dusk-usdd", [], { clock: true, network: claimServices, wallet: claimWallet });
+  await settle();
+  await root.press({ action: "escrow-claim", route: "sepolia-to-dusk-usdd" });
+  await waitUntilReviewReady(slots);
+  t.mock.timers.tick(600);
+  await root.press({ action: "confirm" });
+  await settle();
+  assert.equal(slots.sheet.open, true);
+  assert.doesNotMatch(slots.sheet.innerHTML, /data-action="view-outcome"/u);
+  assert.match(slots.sheet.innerHTML, /data-action="close-sheet"/u);
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(`dusk-bridge:activity:v2:${cfg.profile}`) ?? "[]"), []);
+
+  // 2) Two-step Dusk EURd send approve step (review.kind === "send", step.kind === "approve") -> must NOT record approval hash as a transfer
+  const page2 = pageRoot();
+  useDuskWallet(claimWallet);
+  globalThis.location.hash = "#/move/dusk-to-sepolia-eurd";
+  await createAppController(page2.root, { cfg, routes, services: claimServices }).start();
+  await settle();
+  for (const fn of page2.root.listeners.input ?? []) fn({ target: { classList: { contains: () => false }, name: "amount", value: "1" } });
+  await settle();
+  for (const fn of page2.root.listeners.input ?? []) fn({ target: { classList: { contains: () => false }, name: "recipient", value: EVM } });
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  await page2.root.press({ action: "review" });
+  await waitUntilReviewReady(page2.slots);
+  t.mock.timers.tick(600);
+  await page2.root.press({ action: "confirm" });
+  await settle();
+  assert.equal(page2.slots.sheet.open, true);
+  assert.doesNotMatch(page2.slots.sheet.innerHTML, /data-action="view-outcome"/u);
+  assert.match(page2.slots.sheet.innerHTML, /data-action="close-sheet"/u);
+  assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(`dusk-bridge:activity:v2:${cfg.profile}`) ?? "[]"), []);
 });

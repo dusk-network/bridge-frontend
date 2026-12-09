@@ -94,6 +94,9 @@ test("a Dusk transaction that isn't a transfer on the route, or failed, moved no
   // DUSK's route takes its amount with the fee: the bridge fee is what's above it.
   const native = { ...OUT_TX, callData: { ...OUT_TX.callData, contractId: T.DUSK.dusk.route }, json: { ...OUT_TX.json, deposit: 16_876_000_000 + 95_085_867 } };
   assert.equal((await refresh({ txs: { [OUT_HASH]: native } }, entry, "dusk-to-sepolia")).bridgeFeeLux, "16876000000");
+  // Missing tx.json.deposit leaves bridgeFeeLux unset instead of failing open as "0".
+  const noDeposit = { ...OUT_TX, callData: { ...OUT_TX.callData, contractId: T.DUSK.dusk.route }, json: { sender: OUT_TX.json.sender } };
+  assert.equal((await refresh({ txs: { [OUT_HASH]: noDeposit } }, entry, "dusk-to-sepolia")).bridgeFeeLux, undefined);
 });
 
 test("a transfer to Dusk waits for Sepolia, is delivered by its message, and arrives or is held for the account's claim", async () => {

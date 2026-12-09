@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
+
 import {
   DUSK_ACCOUNT_CHANGED,
   buildContractCallRequest,
   buildTransferRequest,
   createDuskConnection,
+  isOutcomeUnknownError,
   isRecoverableDuskSessionError,
+  prepareDuskGesture,
+  sendDuskContractCall,
   sendDuskTransfer,
   useDuskWallet,
 } from "./dusk-wallet.js";
@@ -39,10 +44,50 @@ test("a transfer is public and carries its memo", () => {
 });
 
 test("only a refused locked-session request is safe to retry", () => {
+  const unknown = new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-1" } });
   assert.equal(isRecoverableDuskSessionError({ code: 4100 }), true);
   assert.equal(isRecoverableDuskSessionError({ code: 4900 }), false);
+  assert.equal(isRecoverableDuskSessionError(unknown), false);
+  assert.equal(isOutcomeUnknownError(unknown), true);
+  assert.equal(isOutcomeUnknownError({ code: 4900, data: { reason: "outcome_unknown" } }), true);
+  assert.equal(isOutcomeUnknownError({ code: 4900, data: { reason: "popup_closed" } }), false);
   assert.equal(isRecoverableDuskSessionError({ code: 4001 }), false);
   assert.equal(isRecoverableDuskSessionError(new Error("failed")), false);
+});
+
+test("an outcome_unknown disconnect after send dispatch is never retried in withDuskSession", async () => {
+  let transferAttempts = 0;
+  let callAttempts = 0;
+  let reconnects = 0;
+  const unknown = () => new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-42" } });
+  useDuskWallet({
+    connect: async () => {
+      reconnects += 1;
+    },
+    refresh: async () => {},
+    sendContractCall: async () => {
+      callAttempts += 1;
+      throw unknown();
+    },
+    sendTransfer: async () => {
+      transferAttempts += 1;
+      throw unknown();
+    },
+    state: { authorized: true, chainId: "dusk:2", selectedProfile: { account: "A" } },
+    switchChain: async () => {},
+  });
+  await assert.rejects(
+    sendDuskTransfer({ amountLux: 1n, memo: "m", to: "B" }, { account: "A", chainId: "dusk:2" }),
+    (error) => error instanceof DuskWalletOutcomeUnknownError && error.code === 4900 && error.data?.reason === "outcome_unknown",
+  );
+  await assert.rejects(
+    sendDuskContractCall(
+      { contractId: "11".repeat(32), fnArgs: new Uint8Array([1]), fnName: "deposit", gas: { limit: 1n, price: 1n } },
+      { account: "A", chainId: "dusk:2" },
+    ),
+    (error) => error instanceof DuskWalletOutcomeUnknownError && error.code === 4900 && error.data?.reason === "outcome_unknown",
+  );
+  assert.deepEqual([transferAttempts, callAttempts, reconnects], [1, 1, 0]);
 });
 
 test("a locked session's retry goes only to the account the request was made for", async () => {
@@ -291,4 +336,66 @@ test("a wallet slow to answer as the page opens shows as installed, not missing"
   const dusk = await opening;
   assert.equal(dusk.state.installed, true);
   assert.deepEqual(dusk.choices, []);
+});
+
+test("without a browser extension, Dusk Web Wallet popup fallback activates and prepares synchronously on gesture; an installed extension stays preferred", async () => {
+  const opened = [];
+  openPage();
+  globalThis.window.open = (url) => {
+    const win = { closed: false, close() { this.closed = true; }, focus() {}, postMessage() {} };
+    opened.push({ url, win });
+    return win;
+  };
+  const fallback = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
+  assert.equal(fallback.state.installed, true);
+  assert.equal(fallback.isWebPopup, true);
+  assert.deepEqual(fallback.choices, []);
+  assert.equal(prepareDuskGesture({ expected: { account: ALICE, chainId: "dusk:2" }, keepOpenForFlow: true }), true);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].url, "https://apps.testnet.dusk.network/wallet/connect.html");
+  fallback.wallet.destroy();
+
+  // When an extension is installed, it stays preferred and prepareDuskGesture is a safe no-op.
+  opened.length = 0;
+  openPage();
+  globalThis.window.open = () => {
+    opened.push("unexpected");
+    return null;
+  };
+  installWallet();
+  const ext = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
+  assert.equal(ext.state.installed, true);
+  assert.equal(ext.isWebPopup, false);
+  assert.equal(prepareDuskGesture({ keepOpenForFlow: true }), false);
+  assert.deepEqual(opened, []);
+});
+
+test("omitting the optional account still pins both resolved account and chainId before the first popup send", async () => {
+  const prepared = [];
+  const sent = [];
+  const fakePopupProvider = {
+    [Symbol.for("dusk.connect.webPopupProvider")]: true,
+    prepareFromGesture(opts) {
+      prepared.push(opts);
+      return true;
+    },
+  };
+  let preparedBeforeDispatch = null;
+  useDuskWallet({
+    connect: async () => {},
+    provider: fakePopupProvider,
+    refresh: async () => {},
+    sendTransfer: async (tx) => {
+      preparedBeforeDispatch = structuredClone(prepared);
+      sent.push(tx);
+      return { hash: "ab".repeat(32) };
+    },
+    state: { authorized: true, chainId: "dusk:2", selectedProfile: { account: ALICE } },
+    switchChain: async () => {},
+  });
+  await sendDuskTransfer({ amountLux: 5n, memo: "m", to: BOB }, { chainId: "dusk:2" });
+  assert.equal(sent.length, 1);
+  // First prep keeps flow open without an incomplete partial expected; once account resolves, expected pins BOTH account and chainId BEFORE dispatch.
+  assert.equal(preparedBeforeDispatch[0].expected, undefined);
+  assert.deepEqual(preparedBeforeDispatch.at(-1), { expected: { account: ALICE, chainId: "dusk:2" }, keepOpenForFlow: true });
 });

@@ -7,6 +7,7 @@
 // no click in the moment the review, or its next step, comes up: a
 // double-click on Review must not land on it.
 
+import { isOutcomeUnknownError } from "./dusk-wallet.js";
 import { LATER_STEP_CANCELLED, duskWalletChanged, friendlyWalletError, walletCancelled } from "./transfer-view.js";
 
 /** What a review says once its wallet switched account: it can't be confirmed. */
@@ -118,8 +119,9 @@ export function sentActionPatch(review, hash, submitterOf) {
 export function notSent(review, error, { announce, wallet = "dusk" }) {
   const moved = error?.code === "DUSK_ACCOUNT_CHANGED" ? "dusk" : error?.code === "EVM_ACCOUNT_CHANGED" ? "evm" : "";
   const changed = wallet === "dusk" ? duskWalletChanged(error) : "";
+  const unknown = wallet === "dusk" && isOutcomeUnknownError(error);
   review.busy = false;
-  if (moved || changed) review.stale = true;
+  if (moved || changed || unknown) review.stale = true;
   review.error = moved
     ? SIGNER_MOVED[moved]
     : changed

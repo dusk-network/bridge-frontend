@@ -57,6 +57,8 @@ test("its own answers carry the headers deploy/headers gives every file, with a 
   const every = rules()["/*"];
 
   assert.equal(every["Content-Security-Policy"], "PAGE_POLICY");
+  assert.equal(every["Cross-Origin-Opener-Policy"], "same-origin-allow-popups");
+  assert.equal(every["X-Frame-Options"], "DENY");
   assert.deepEqual({ ...every, "Content-Security-Policy": HEADERS["Content-Security-Policy"] }, HEADERS);
   assert.equal(HEADERS["Content-Security-Policy"], "default-src 'none'; frame-ancestors 'none'");
 });
