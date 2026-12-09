@@ -33,4 +33,11 @@ test("a disconnect Dusk Wallet refuses or doesn't answer says so: nothing is ann
   assert.equal(await disconnectDusk(null), "Dusk Wallet didn't disconnect this page. Try again, or disconnect it in Dusk Wallet.");
   // The wallet answering that it didn't.
   assert.equal(await disconnectDusk({ disconnect: async () => false }), "Dusk Wallet didn't disconnect this page. Try again, or disconnect it in Dusk Wallet.");
+  // Dismissing the blocked-popup sheet before Dusk Wallet opened blames neither the wallet nor the network.
+  assert.equal(
+    await disconnectDusk({
+      disconnect: async () => Promise.reject(Object.assign(new Error("cancelled"), { code: 4001, data: { reason: "popup_blocked_cancelled" } })),
+    }),
+    "Cancelled. Dusk Wallet wasn't opened.",
+  );
 });

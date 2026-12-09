@@ -24,6 +24,7 @@
   --hair-2: rgb(242 240 235 / 14%);
   --hover: rgb(242 240 235 / 4%);
   --amber: #e8b96a;
+  --amber-line: rgb(232 185 106 / 45%);
   --red: #e37a7a;
   --red-line: rgb(227 122 122 / 45%);
   --btn: #f2f0eb;
@@ -65,6 +66,7 @@
     --hair-2: rgb(20 20 22 / 15%);
     --hover: rgb(20 20 22 / 4%);
     --amber: #8a5a00;
+    --amber-line: rgb(138 90 0 / 40%);
     --red: #b42318;
     --red-line: rgb(180 35 24 / 40%);
     --btn: #141416;
@@ -117,6 +119,7 @@ li { list-style: none; }
 
 /* Text utilities */
 .mono, code { font-family: var(--mono); font-size: 0.9em; letter-spacing: 0; font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+.wl .mono.wrap { word-break: normal; overflow-wrap: anywhere; }
 .wrap { overflow-wrap: anywhere; word-break: break-all; }
 .num { font-variant-numeric: tabular-nums; }
 .t2 { color: var(--text-2); }
@@ -217,7 +220,7 @@ h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.
 .btn.sec { background: var(--surface-2); color: var(--text); }
 .btn.pri:hover:not(:disabled) { background: var(--btn-hover); }
 .btn.sec:hover:not(:disabled) { background: var(--surface-3); }
-.btn:disabled { background: var(--surface-2); color: var(--text-2); }
+.btn:disabled { background: transparent; box-shadow: inset 0 0 0 1px var(--hair-2); color: var(--text-3); }
 .btn.full { width: 100%; }
 .btn.sm { height: 36px; padding: 0 14px; font-size: 13.5px; }
 .btn.xs { height: 30px; padding: 0 12px; font-size: 13px; }
@@ -244,7 +247,9 @@ h1 { font-size: 28px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.
 .note a { color: var(--text); }
 .group.pad .note, .card .note { margin: 0; }
 .message { margin-top: 12px; padding: 10px 14px; border-radius: 12px; background: var(--surface); font-size: 13.5px; }
+.message.warn { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber-line); }
 .message.error { color: var(--red); box-shadow: inset 0 0 0 1px var(--red-line); }
+.outcome-hash { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
 /* What a page other than the card says didn't go, scrolled into view clear of the top bar. */
 #page-error { scroll-margin: calc(var(--bar) + 12px) 0 12px; }
 .field-error { margin: 6px 0 0; color: var(--red); font-size: 13px; }
@@ -326,6 +331,7 @@ details[open]::details-content { block-size: auto; opacity: 1; transition-durati
 
 .panel { position: relative; padding: 14px 16px 12px; border-radius: 18px; background: var(--field); box-shadow: inset 0 0 0 1px var(--hair); }
 .panel:focus-within { box-shadow: inset 0 0 0 1px var(--hair-2); }
+.panel:has(.amt-row input:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus); }
 /*
  * The swap button sits on the 6 px seam between the cards and reaches
  * (its size - 6) / 2 into each: 18 px, 19 px on a phone. Beside it, each

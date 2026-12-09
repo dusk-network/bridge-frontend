@@ -6,6 +6,7 @@ import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
 import { WITHDRAWAL_GAS_REFUSAL } from "./gas.js";
 import {
   OUTCOME_UNKNOWN_ERROR,
+  POPUP_BLOCKED_CANCELLED,
   POPUP_BLOCKED_ERROR,
   WALLET_CANCELLED,
   actionErrorOf,
@@ -266,6 +267,10 @@ test("wallet errors say what happened, naming the wallet", () => {
   assert.doesNotMatch(OUTCOME_UNKNOWN_ERROR, /Reconnect it and try again/iu);
   // A blocked popup explains how to allow popups / open in Safari or Chrome instead of generic disconnect.
   assert.equal(friendlyWalletError({ code: 4900, data: { reason: "popup_blocked" } }, "dusk"), POPUP_BLOCKED_ERROR);
+  // Dismissing Bridge's own blocked-popup sheet never falsely says "Cancelled in your wallet".
+  assert.equal(friendlyWalletError({ code: 4001, data: { reason: "popup_blocked_cancelled" } }, "dusk"), POPUP_BLOCKED_CANCELLED);
+  assert.equal(actionErrorOf({ code: 4001, data: { reason: "popup_blocked_cancelled" } }), POPUP_BLOCKED_CANCELLED);
+  assert.doesNotMatch(POPUP_BLOCKED_CANCELLED, /in your wallet/iu);
   // A plain 4900 disconnect (before dispatch) still prompts to reconnect.
   assert.match(friendlyWalletError({ code: 4900, data: { reason: "popup_closed" } }, "dusk"), /Reconnect it and try again/u);
 });

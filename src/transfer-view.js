@@ -7,7 +7,7 @@
 import { claimText, evmAddressOf } from "@dusk-network/networks/duskevm";
 import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/networks/format";
 
-import { isOutcomeUnknownError } from "./dusk-wallet.js";
+import { isOutcomeUnknownError, isPopupBlockedCancelledError } from "./dusk-wallet.js";
 
 import {
   clockChangeBetween,
@@ -83,13 +83,19 @@ export const CONNECT_CANCELLED = "Cancelled in your wallet";
 /** What it says when you reject a later step: the approval before it did go out. */
 export const LATER_STEP_CANCELLED = "Cancelled. The approval stays; it won't ask again";
 
-/** What it says when the Dusk Web Wallet popup closed after a send was dispatched. */
+/** What it says when a send's outcome could not be confirmed (e.g. popup closed mid-broadcast or node error). */
 export const OUTCOME_UNKNOWN_ERROR =
-  "Dusk Wallet closed before confirming whether this transaction was sent. Check your wallet activity or the explorer before trying again.";
+  "Couldn't confirm whether this transaction was sent. Check your wallet activity or the explorer before trying again.";
+
+/** What it says when the user closed Bridge's own "Continue in Dusk Wallet" sheet before the wallet opened. */
+export const POPUP_BLOCKED_CANCELLED = "Cancelled. Dusk Wallet wasn't opened.";
 
 /** What it says when the browser or in-app WebView blocked opening the Dusk Web Wallet popup. */
 export const POPUP_BLOCKED_ERROR =
   "Your browser blocked the Dusk Wallet window. Allow popups for this site, or open this page in Safari or Chrome.";
+
+/** Whether the user dismissed Bridge's blocked-popup recovery sheet before Dusk Wallet opened. */
+export const popupBlockedCancelled = isPopupBlockedCancelledError;
 
 /** Whether the wallet's user rejected the request (4001), however the wallet wrapped it. */
 export const walletCancelled = (error) =>
@@ -97,11 +103,13 @@ export const walletCancelled = (error) =>
 
 /** What a proof or claim that wasn't sent keeps on its transfer: that you cancelled it, or why it failed. */
 export const actionErrorOf = (error) =>
-  walletCancelled(error)
-    ? WALLET_CANCELLED
-    : isOutcomeUnknownError(error)
-      ? OUTCOME_UNKNOWN_ERROR
-      : error?.message ?? String(error);
+  popupBlockedCancelled(error)
+    ? POPUP_BLOCKED_CANCELLED
+    : walletCancelled(error)
+      ? WALLET_CANCELLED
+      : isOutcomeUnknownError(error)
+        ? OUTCOME_UNKNOWN_ERROR
+        : error?.message ?? String(error);
 
 /**
  * What changed when Dusk Connect sent nothing because Dusk Wallet switched
@@ -118,6 +126,7 @@ export function duskWalletChanged(error) {
 export function friendlyWalletError(error, wallet = "dusk") {
   const codes = [error?.code, error?.cause?.code, error?.cause?.cause?.code];
   const name = wallet === "evm" ? "EVM wallet" : "Dusk wallet";
+  if (wallet === "dusk" && popupBlockedCancelled(error)) return POPUP_BLOCKED_CANCELLED;
   if (walletCancelled(error)) return WALLET_CANCELLED;
   if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
   if (wallet === "dusk" && error?.data?.reason === "popup_blocked") return POPUP_BLOCKED_ERROR;
