@@ -259,7 +259,7 @@ test("the asset picker explains route choices and only switches to an enabled ro
   await press("close-menu");
   await press("open-menu", { side: "to" });
   await press("pick-asset", { asset: "DUSK" });
-  assert.equal(pickerTitle(slots), "Select network");
+  assert.equal(pickerTitle(slots), "Select network for DUSK");
   assert.equal(note("dusk-to-ethereum"), "ERC20 DUSK · Service transfer · Paused on testnet");
   assert.equal(note("dusk-to-sepolia"), "DUSK · Hyperlane · ~20 s");
   assert.equal(note("dusk-to-dusk-evm"), "~5 min");
@@ -275,7 +275,7 @@ test("the asset picker explains route choices and only switches to an enabled ro
   assert.equal(slots.main.innerHTML, before);
   await press("pick-net", { route: "sepolia-to-dusk" });
   assert.equal(pickerTitle(slots), "");
-  assert.match(slots.main.innerHTML, /aria-label="From: DUSK on Sepolia\./u);
+  assert.match(slots.main.innerHTML, /aria-label="From: DUSK on Sepolia, via Hyperlane\./u);
   assert.match(slots.main.innerHTML, /aria-label="To: DUSK on Dusk\./u);
 });
 
@@ -306,6 +306,49 @@ test("Back and Escape inside the picker return to assets, while Escape outside c
   assert.equal(pickerTitle(slots), "");
 });
 
+test("a pick that changes the asset sent clears the amount typed, and says what else it changed", async (t) => {
+  const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", []);
+  const press = (action, data) => root.press({ action, ...data }, { inPicker: true });
+  const amount = () => /id="amount"[^>]*value="([^"]*)"/u.exec(slots.main.innerHTML)?.[1];
+  for (const listener of root.listeners.input) listener({ target: { classList: { contains: () => false }, name: "amount", value: "100" } });
+  // Another way for the same DUSK keeps it.
+  await press("open-menu", { side: "to" });
+  await press("pick-asset", { asset: "DUSK" });
+  await press("pick-net", { route: "dusk-to-sepolia" });
+  assert.equal(amount(), "100");
+  // EURd on To, which only goes to Sepolia: taken at once. From sends EURd now, so the 100 typed as DUSK goes.
+  await press("open-menu", { side: "to" });
+  await press("pick-asset", { asset: "EURd" });
+  assert.equal(pickerTitle(slots), "");
+  assert.match(slots.main.innerHTML, /aria-label="From: EURd on Dusk\./u);
+  assert.match(slots.main.innerHTML, /aria-label="To: EURd on Sepolia\./u);
+  assert.equal(amount(), "");
+  t.mock.timers.tick(100);
+  assert.equal(slots.live.textContent, "From is now EURd on Dusk. The amount was cleared.");
+});
+
+test("a network with one asset opens its picker on the networks, and a side with one route is no picker", async (t) => {
+  const bridgeRoutes = routes.filter((route) => route.token.symbol === "DUSK");
+  const { go, keydown, root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { bridgeRoutes });
+  const press = (action, data) => root.press({ action, ...data }, { inPicker: true });
+  await press("open-menu", { side: "to" });
+  assert.equal(pickerTitle(slots), "Select network for DUSK");
+  assert.doesNotMatch(slots.main.innerHTML, /data-action="picker-back"/u);
+  // No assets to go back to: Escape closes it.
+  keydown("Escape", { inPicker: true });
+  assert.equal(pickerTitle(slots), "");
+  // Hyperlane's DUSK on Sepolia says so, as Sepolia's ERC20 DUSK is DUSK there too.
+  await press("open-menu", { side: "to" });
+  await press("pick-net", { route: "dusk-to-sepolia" });
+  assert.match(slots.main.innerHTML, /aria-label="To: DUSK on Sepolia, via Hyperlane\./u);
+  assert.equal(textOf(partsOf(slots.main.innerHTML, "tok-network")[1]), "on Sepolia · Hyperlane");
+  // DuskEVM's one way is to Dusk: To is what it is.
+  await go("#/move/dusk-evm-to-dusk");
+  assert.match(slots.main.innerHTML, /data-side="from"/u);
+  assert.doesNotMatch(slots.main.innerHTML, /data-side="to"/u);
+  assert.equal(textOf(partsOf(slots.main.innerHTML, "fixed")[0]), "DUSK on Dusk");
+});
+
 test("leaving the bridge clears the picker and Escape still reaches other sheets", async (t) => {
   const { go, keydown, root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", []);
   const openPicker = async () => {
@@ -313,7 +356,7 @@ test("leaving the bridge clears the picker and Escape still reaches other sheets
     await root.press({ action: "pick-asset", asset: "DUSK" }, { inPicker: true });
   };
   await openPicker();
-  assert.equal(pickerTitle(slots), "Select network");
+  assert.equal(pickerTitle(slots), "Select network for DUSK");
 
   await go("#/transfers");
   await go("#/");

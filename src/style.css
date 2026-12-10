@@ -356,15 +356,20 @@ details[open]::details-content { block-size: auto; opacity: 1; }
 .amt-row.long > input, .amt-row.long > .out { flex-basis: 100%; }
 .amt-row.long > .netsel { margin-left: auto; }
 .tokbtn { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 5px 10px 5px 6px; border: 0; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--hair-2); color: var(--text); text-align: left; white-space: nowrap; }
-.tokbtn:hover, .tokbtn[aria-expanded="true"] { background: var(--surface-2); }
+.tokbtn:not(.fixed):hover, .tokbtn[aria-expanded="true"] { background: var(--surface-2); }
 .tokbtn .cm { width: 32px; height: 32px; }
 .tokbtn .cm svg.glyph, .tokbtn .cm .mk-svg { width: 16px; height: 16px; }
 .tokbtn .evm-tag { display: none; }
 .tokbtn > svg.ic { width: 15px; height: 15px; color: var(--text-2); }
+/* The asset's mark, its network's at its foot where that's another. */
+.tokmark { position: relative; flex: none; }
+.tokmark > .cm.xs { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; box-shadow: 0 0 0 2px var(--surface); }
+.tokmark > .cm.xs svg.glyph, .tokmark > .cm.xs .mk-svg { width: 10px; height: 10px; }
+.tokbtn:not(.fixed):hover .tokmark > .cm.xs, .tokbtn[aria-expanded="true"] .tokmark > .cm.xs { box-shadow: 0 0 0 2px var(--surface-2); }
 .tok-name, .tok-network { display: block; line-height: 1.25; }
 .tok-name { font-size: 15px; font-weight: 500; }
 .tok-network { margin-top: 2px; color: var(--text-2); font-size: 12px; }
-.netopt .tk { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; background: var(--surface-3); font-size: 13px; font-weight: 600; }
+.netopt .tk, .tokmark .tk { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px; background: var(--surface-3); font-size: 13px; font-weight: 600; }
 .panel-f { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; margin-top: 8px; color: var(--text-2); font-size: 13px; }
 .panel-f .mini { height: 24px; padding: 0 10px; font-size: 12.5px; }
 .panel-f > span:first-child { flex: none; }
@@ -405,9 +410,11 @@ details[open]::details-content { block-size: auto; opacity: 1; }
 .bcard .cta .hint { margin-top: 8px; text-align: center; }
 .under { width: 100%; max-width: 472px; color: var(--text-2); font-size: 13px; text-align: center; }
 
-/* The asset and network picker: under its button on a computer, a sheet from the
-   bottom on a phone. */
+/* The asset and network picker: under its button on a computer (To's above
+   it, so it stays in the card, clear of its button), a sheet from the bottom
+   on a phone. */
 .netmenu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: 288px; max-height: 70dvh; overflow: hidden auto; padding: 6px; border-radius: 16px; background: var(--surface); box-shadow: 0 0 0 1px var(--hair-2), 0 18px 48px var(--shadow); }
+@media (min-width: 768px) { .flip-row + .panel .netmenu { top: auto; bottom: calc(100% + 6px); } }
 .netmenu-head { display: flex; align-items: center; gap: 4px; padding: 2px 4px 4px; }
 .netmenu-t { flex: 1; padding: 0 6px; color: var(--text-2); font-size: 13px; }
 .netopt { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 6px 10px; border: 0; border-radius: 12px; background: transparent; color: var(--text); text-align: left; }
@@ -801,12 +808,15 @@ form .l1 { display: block; color: var(--text); font-size: 14px; font-weight: 500
 @keyframes turn { to { rotate: 180deg; } }
 
 @media (prefers-reduced-motion: no-preference) {
-  :is(.btn, .icon-btn, .mini, .flip, .tokbtn, .wpill, .net:not(.static)):active:not(:disabled) { scale: .97; }
+  :is(.btn, .icon-btn, .mini, .flip, .tokbtn:not(.fixed), .wpill, .net:not(.static)):active:not(:disabled) { scale: .97; }
   .netmenu { --enter-y: -4px; }
   .step-on .netmenu [role="listbox"] { --enter-x: 8px; }
   .step-back .netmenu [role="listbox"] { --enter-x: -8px; }
   .flip.turned svg { animation: turn 300ms var(--motion-ease); }
   .tab-moved .bcard.resizing { animation: resize var(--motion-base) var(--motion-ease-size); }
+}
+@media (prefers-reduced-motion: no-preference) and (min-width: 768px) {
+  .flip-row + .panel .netmenu { --enter-y: 4px; }
 }
 @media (prefers-reduced-motion: no-preference) and (max-width: 767px) {
   .netmenu { --enter-y: 16px; }
