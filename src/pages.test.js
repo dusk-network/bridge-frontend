@@ -70,6 +70,7 @@ function cardVmFor(patch = {}) {
     routeRows: routeDetailRows(T["duskevm-deposit"], buildQuote(T["duskevm-deposit"], "25", { balance: 174_003_700_000n, cfg: testnet, gasPrice: 1n })),
     routeOpen: false,
     steps: "One, in Dusk Wallet",
+    symbol: "DUSK",
     tab: "bridge",
     to: { editing: false, error: "", fix: "", input: "", label: "Recipient on DuskEVM", line: 'to your MetaMask <b class="mono">0xd63b…8df4</b>', looking: "", net: { id: "dusk-evm", name: "DuskEVM" }, placeholder: "0x…", resolved: null },
     unit: "DUSK",

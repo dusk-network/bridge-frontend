@@ -185,6 +185,9 @@ function recipientNote(to) {
   return "";
 }
 
+/** An asset's mark: Dusk's glyph for DUSK, else its first letter. */
+const tokenMark = (symbol) => (symbol === "DUSK" ? chainMark("dusk") : `<span class="tk" aria-hidden="true">${html(symbol.charAt(0))}</span>`);
+
 /** Pick an asset, then the network and representation for that side. */
 function assetMenu(vm, label) {
   const asset = vm.menu.asset;
@@ -193,18 +196,28 @@ function assetMenu(vm, label) {
     ? vm.networks.map(({ id, name, network, note, selected, disabled }) =>
       `<button type="button" class="netopt" role="option" data-action="pick-net" data-route="${html(id)}" aria-selected="${selected}"${disabled ? ' aria-disabled="true"' : ""}>${chainMark(network)}<span><span class="nm">${html(name)}</span>${note ? `<span class="sb">${html(note)}</span>` : ""}</span>${selected ? icon("check") : ""}</button>`)
     : vm.assets.map(({ symbol, name, selected }) =>
-      `<button type="button" class="netopt" role="option" data-action="pick-asset" data-asset="${html(symbol)}" aria-selected="${selected}">${symbol === "DUSK" ? chainMark("dusk") : `<span class="tk" aria-hidden="true">${html(symbol.charAt(0))}</span>`}<span><span class="nm">${html(symbol)}</span>${name.toUpperCase() === symbol.toUpperCase() ? "" : `<span class="sb">${html(name)}</span>`}</span>${selected ? icon("check") : ""}</button>`);
-  const back = asset ? `<button type="button" class="icon-btn" data-action="picker-back" aria-label="Back to assets">${icon("back")}</button>` : "";
-  const title = asset ? "Select network" : `Select ${direction.toLowerCase()} asset`;
-  return `<div class="netscrim" data-action="close-menu"></div><div class="netmenu" role="dialog" aria-label="${direction} asset and network picker"><div class="netmenu-head">${back}<p class="netmenu-t">${title}</p><button type="button" class="icon-btn" data-action="close-menu" aria-label="Close asset picker">${icon("close")}</button></div><div role="listbox" aria-label="${label} ${asset ? "network" : "asset"}">${options.join("")}</div></div>`;
+      `<button type="button" class="netopt" role="option" data-action="pick-asset" data-asset="${html(symbol)}" aria-selected="${selected}">${tokenMark(symbol)}<span><span class="nm">${html(symbol)}</span>${name.toUpperCase() === symbol.toUpperCase() ? "" : `<span class="sb">${html(name)}</span>`}</span>${selected ? icon("check") : ""}</button>`);
+  const back = asset && vm.menu.back ? `<button type="button" class="icon-btn" data-action="picker-back" aria-label="Back to assets">${icon("back")}</button>` : "";
+  const title = asset ? `Select network for ${html(asset)}` : `Select ${direction.toLowerCase()} asset`;
+  return `<div class="netscrim" data-action="close-menu"></div><div class="netmenu" role="dialog"${vm.menu.modal ? ' aria-modal="true"' : ""} aria-label="${direction} asset and network picker"><div class="netmenu-head">${back}<p class="netmenu-t">${title}</p><button type="button" class="icon-btn" data-action="close-menu" aria-label="Close asset picker">${icon("close")}</button></div><div role="listbox" aria-label="${label} ${asset ? "network" : "asset"}">${options.join("")}</div></div>`;
 }
 
+/**
+ * A side's asset and network: the asset's mark, with the network's beside it
+ * where that's another (not DUSK on Dusk or DuskEVM); how it's told from
+ * another of its name there (`family`). A button to the picker, or, with
+ * nothing to choose (`fixed`), only what it is.
+ */
 function assetControl(side, vm) {
-  const { net } = vm[side];
+  const { family, fixed, net } = vm[side];
   const unit = side === "from" ? vm.unit : vm.receiveUnit;
   const label = side === "from" ? "From" : "To";
+  const where = `on ${html(net.name)}${family ? ` · ${html(family)}` : ""}`;
+  const badge = vm.symbol === "DUSK" && (net.id === "dusk" || net.id === "dusk-evm") ? "" : chainMark(net.id, "xs");
+  const face = `<span class="tokmark">${tokenMark(vm.symbol)}${badge}</span><span><span class="tok-name">${html(unit)}</span><span class="tok-network">${where}</span></span>`;
+  if (fixed) return `<div class="netsel"><span class="tokbtn fixed">${face}</span></div>`;
   const open = vm.menu?.side === side;
-  return `<div class="netsel"><button type="button" class="tokbtn" data-action="open-menu" data-side="${side}" aria-haspopup="dialog" aria-expanded="${open}" aria-label="${label}: ${html(unit)} on ${html(net.name)}. Choose asset and network">${chainMark(net.id)}<span><span class="tok-name">${html(unit)}</span><span class="tok-network">on ${html(net.name)}</span></span>${icon("chev-d")}</button>${open ? assetMenu(vm, label) : ""}</div>`;
+  return `<div class="netsel"><button type="button" class="tokbtn" data-action="open-menu" data-side="${side}" aria-haspopup="dialog" aria-expanded="${open}" aria-label="${label}: ${html(unit)} on ${html(net.name)}${family ? `, via ${html(family)}` : ""}. Choose asset and network">${face}${icon("chev-d")}</button>${open ? assetMenu(vm, label) : ""}</div>`;
 }
 
 /**

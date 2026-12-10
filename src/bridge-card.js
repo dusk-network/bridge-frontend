@@ -78,6 +78,29 @@ export function assetChoices(routes, current, side) {
 }
 
 /**
+ * What a side's picker skips (`assetChoices`): its asset step where there's
+ * one asset (`onlyAsset`), and its network step where an asset has one network
+ * that runs (`onlyNetwork`). A side with one asset on one network, the
+ * route's own, has nothing to choose (`fixed`).
+ */
+export const onlyAsset = (choices) => (choices.length === 1 ? choices[0].symbol : null);
+export const onlyNetwork = (choice) => (choice?.networks.length === 1 && !choice.networks[0].disabled ? choice.networks[0].id : null);
+export const fixedSide = (choices) => choices.length === 1 && choices[0].networks.length === 1;
+
+/**
+ * How a side's asset is told from another of its name on the same network:
+ * Hyperlane's DUSK on an EVM chain, beside the DUSK Dusk's own routes move
+ * there (ERC20 DUSK on Sepolia), by its route's "Hyperlane". "" where its
+ * name says which it is.
+ */
+export function routeFamily(routes, route, side) {
+  const net = route[side];
+  if (route.mode !== "hyperlane" || net.kind !== "evm") return "";
+  const shared = routes.some((other) => other.mode !== "hyperlane" && other.token.symbol === route.token.symbol && (other.from.id === net.id || other.to.id === net.id));
+  return shared ? "Hyperlane" : "";
+}
+
+/**
  * Where the card opens: Dusk to DuskEVM with Dusk Wallet connected (or no
  * wallet at all), Ethereum to Dusk with only an EVM wallet. A network
  * without DuskEVM opens on its route from Dusk. Paused routes are passed
