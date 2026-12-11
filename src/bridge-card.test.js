@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assetChoices, cardRoute, choosePair, defaultPair, entryRoutes, flipRoute, followsWallets, handedOverRecipient, primaryButton, routeBetween, tokenOf } from "./bridge-card.js";
+import { assetChoices, cardRoute, choosePair, defaultPair, entryRoutes, fixedSide, flipRoute, followsWallets, handedOverRecipient, onlyAsset, onlyNetwork, primaryButton, routeBetween, routeFamily, tokenOf } from "./bridge-card.js";
 import { buildRoutes } from "./bridge-routes.js";
 import { loadConfig } from "./config.js";
 import { bridgeTasks, networkName } from "./names.js";
@@ -298,4 +298,33 @@ test("the flip requires a running return for the same Sepolia DUSK representatio
     const routes = buildRoutes(profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: inbound }));
     assert.equal(flipRoute(routes, routes.find(({ id }) => id === outbound)), null, inbound);
   }
+});
+
+test("a picker skips a step with one choice, and a side with one route has nothing to choose", () => {
+  // Mainnet moves DUSK alone: each picker opens on DUSK's networks. From Ethereum, To has one: Dusk.
+  const main = buildRoutes(mainnet);
+  const fromEthereum = main.find(({ id }) => id === "ethereum-to-dusk");
+  assert.equal(onlyAsset(assetChoices(main, fromEthereum, "from")), "DUSK");
+  assert.equal(fixedSide(assetChoices(main, fromEthereum, "from")), false);
+  assert.equal(fixedSide(assetChoices(main, fromEthereum, "to")), true);
+  // Testnet's To from Dusk has three assets; EURd goes to Sepolia alone, so picking it takes that.
+  const routes = buildRoutes(running);
+  const current = routes.find(({ id }) => id === "dusk-to-dusk-evm");
+  const eurd = (all) => assetChoices(all, current, "to").find(({ symbol }) => symbol === "EURd");
+  assert.equal(onlyAsset(assetChoices(routes, current, "to")), null);
+  assert.equal(onlyNetwork(eurd(routes)), "dusk-to-sepolia-eurd");
+  assert.equal(onlyNetwork(assetChoices(routes, current, "to").find(({ symbol }) => symbol === "DUSK")), null);
+  // Paused, it isn't taken: its step says why.
+  assert.equal(onlyNetwork(eurd(buildRoutes({ ...running, pausedRoutes: ["dusk-to-sepolia-eurd"] }))), null);
+});
+
+test("Hyperlane's DUSK on Sepolia is told from Sepolia's ERC20 DUSK; a name that says which needs nothing more", () => {
+  const all = buildRoutes(running);
+  const family = (id, side) => routeFamily(all, all.find((route) => route.id === id), side);
+  assert.equal(family("dusk-to-sepolia", "to"), "Hyperlane");
+  assert.equal(family("sepolia-to-dusk", "from"), "Hyperlane");
+  // Dusk's own DUSK, ERC20 DUSK by its name, and EURd, which only Hyperlane moves to Sepolia.
+  assert.equal(family("dusk-to-sepolia", "from"), "");
+  assert.equal(family("dusk-to-ethereum", "to"), "");
+  assert.equal(family("dusk-to-sepolia-eurd", "to"), "");
 });
