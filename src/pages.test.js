@@ -1190,18 +1190,21 @@ test("with more than one Dusk wallet to choose from, each button shows its own w
   ]);
 
   const twoExtensions = walletsSheet({
+    preferredMissing: true,
     wallets: [
       { id: "ext-1", name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension" },
-      { id: "ext-2", name: "Piewallet", rdns: "com.piewallet", transport: "extension" },
+      { id: "ext-2", name: "Piewallet", rdns: "com.pie<wallet>", transport: "extension" },
       { id: "web", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web" },
     ],
   });
   const twoExtButtons = [...twoExtensions.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
   assert.deepEqual(twoExtButtons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
     ["ext-1", "Dusk Wallet Browser extension · network.dusk.wallet"],
-    ["ext-2", "Piewallet Browser extension · com.piewallet"],
+    ["ext-2", "Piewallet Browser extension · com.pie<wallet>"],
     ["web", "Dusk Web Wallet Web wallet"],
   ]);
+  assert.ok(twoExtensions.includes("com.pie&lt;wallet&gt;"));
+  assert.match(twoExtensions, /The wallet you used here before isn't available\./u);
 });
 
 // That a fee or the network says something before sending: by a short phrase each.

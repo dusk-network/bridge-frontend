@@ -64,9 +64,12 @@ export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopup
             id: uuid,
             name,
             rdns,
-            ...(transport ? { transport } : {}),
+            transport: transport ?? "extension",
           }))
         : [];
+    },
+    get preferredMissing() {
+      return Boolean(wallet.state.preferredProviderMissing);
     },
     /** Connects, with the wallet chosen (`id`) where there was a choice. */
     async connect(id) {

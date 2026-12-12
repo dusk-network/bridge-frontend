@@ -294,6 +294,7 @@ test("a wallet chosen before that's gone isn't swapped for the one installed now
   openPage({ storage });
   const left = installWallet();
   const dusk = await createDuskConnection();
+  assert.equal(dusk.preferredMissing, true);
   assert.deepEqual(dusk.choices.map((choice) => choice.name), ["Dusk Wallet", "Dusk Web Wallet"]);
   assert.equal(dusk.state.selectedProfile, null);
   await dusk.connect(pick(dusk, "Dusk Wallet"));
@@ -379,8 +380,9 @@ test("Dusk Web Wallet auto-selects when alone, coexists with an unauthorized ext
   installWallet();
   const both = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
   assert.equal(both.state.installed, true);
+  assert.equal(both.preferredMissing, false);
   assert.deepEqual(
-    both.choices.map(({ name, transport }) => [name, transport ?? "extension"]),
+    both.choices.map(({ name, transport }) => [name, transport]),
     [
       ["Dusk Wallet", "extension"],
       ["Dusk Web Wallet", "web"],

@@ -813,7 +813,8 @@ export function walletsSheet(vm) {
         `<li><button type="button" class="netopt" data-action="choose-dusk" data-wallet="${html(wallet.id)}"><span class="av">${icon("wallet")}</span><span><span class="nm">${html(wallet.name)}</span><span class="sb">${html(subtitleOf(wallet))}</span></span>${icon("chev-r")}</button></li>`,
     )
     .join("");
-  return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${vm.wallets.length > 1 ? "" : `<p class="sub">The wallet you used here before isn't available.</p>`}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
+  const previousMissing = vm.preferredMissing ?? vm.wallets.length === 1;
+  return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${previousMissing ? `<p class="sub">The wallet you used here before isn't available.</p>` : ""}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
   <div class="sheet-body"><ul class="group wallets">${rows}</ul></div>`;
 }
 

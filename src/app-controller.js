@@ -1432,7 +1432,10 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       dialog.innerHTML = reviewSheet(vm);
     } else if (state.sheet === "wallets") {
       dialog.className = "sheet narrow";
-      dialog.innerHTML = walletsSheet({ wallets: state.dusk?.choices ?? [] });
+      dialog.innerHTML = walletsSheet({
+        preferredMissing: state.dusk?.preferredMissing,
+        wallets: state.dusk?.choices ?? [],
+      });
     } else if (state.sheet === "dusk") {
       dialog.className = "sheet narrow";
       dialog.innerHTML = duskSheet({ account: duskAccount(), name: duskName() });
@@ -3163,6 +3166,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         // No profile before and none now is no change.
         if ((next.selectedProfile?.account ?? null) !== previous) walletMoved();
         state.duskState = next;
+        if (duskAccount()) forgetConnectRefusal();
         lookUpName(duskAccount());
         if (changed) {
           closeOutdatedReview();

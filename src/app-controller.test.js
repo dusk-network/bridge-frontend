@@ -1475,7 +1475,7 @@ test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane 
   assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(`dusk-bridge:activity:v2:${cfg.profile}`) ?? "[]"), []);
 });
 
-test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture synchronously, uses connect error copy on cancel, and Switch profile keeps the chosen wallet", async (t) => {
+test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture synchronously by providerId, clears refusal on retry, and Switch profile keeps the chosen wallet", async (t) => {
   const order = [];
   const listeners = new Set();
   let failNextConnect = true;
@@ -1501,12 +1501,13 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
       return true;
     },
     prepareProviderGesture: (providerId, opts) => {
-      order.push(["prepare", providerId ?? multiWallet.state.providerId, opts?.keepOpenForFlow]);
-      return (providerId ?? multiWallet.state.providerId) === "web-1";
+      order.push(["prepare", providerId ?? null, opts?.keepOpenForFlow]);
+      return providerId === "web-1";
     },
     provider: null,
+    // Extension omits transport (matching real wallet/src/inpage.js); Dusk connection still labels it "Browser extension".
     providers: [
-      { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
+      { name: "Dusk Wallet", rdns: "network.dusk.wallet", uuid: "ext-1" },
       { name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" },
     ],
     ready: async () => {},
@@ -1521,6 +1522,7 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
       authorized: false,
       chainId: "dusk:2",
       installed: true,
+      preferredProviderMissing: true,
       providerId: null,
       selectedProfile: null,
     },
@@ -1531,32 +1533,39 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
     },
   };
 
-  const { root, slots } = await openPage(t, "#/transfers", [], { account: null, wallet: multiWallet });
+  const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { account: null, wallet: multiWallet });
   await root.press({ action: "connect-dusk" });
   assert.equal(slots.sheet.open, true);
   assert.match(slots.sheet.innerHTML, /Dusk Wallet/u);
   assert.match(slots.sheet.innerHTML, /Browser extension/u);
   assert.match(slots.sheet.innerHTML, /Dusk Web Wallet/u);
   assert.match(slots.sheet.innerHTML, /Web wallet/u);
+  assert.match(slots.sheet.innerHTML, /The wallet you used here before isn't available\./u);
 
-  // First pick cancels in the wallet: shows connect-cancelled wording, not send-rejected wording.
-  await root.press({ action: "choose-dusk", wallet: "web-1" });
+  // First pick (providerId is still null!): gesture MUST be prepared SYNCHRONOUSLY before awaiting anything,
+  // with explicit providerId "web-1" (not falling back to state.providerId).
+  const firstPick = root.press({ action: "choose-dusk", wallet: "web-1" });
+  assert.deepEqual(order[0], ["prepare", "web-1", false]);
+  await firstPick;
   await settle();
   const afterCancel = partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
   assert.equal(afterCancel, "Cancelled in your wallet");
   assert.doesNotMatch(afterCancel, /Nothing was sent/u);
 
-  // Second pick succeeds: gesture prepared synchronously by providerId before selectProvider and connect.
+  // Second pick succeeds: gesture prepared synchronously again, and the card's refusal message clears immediately on render.
   order.length = 0;
   await root.press({ action: "connect-dusk" });
   assert.equal(slots.sheet.open, true);
-  await root.press({ action: "choose-dusk", wallet: "web-1" });
+  const secondPick = root.press({ action: "choose-dusk", wallet: "web-1" });
+  assert.deepEqual(order[0], ["prepare", "web-1", false]);
+  await secondPick;
   await settle();
   assert.deepEqual(order, [
     ["prepare", "web-1", false],
     ["select", "web-1"],
     ["connect", "bridge_recipient"],
   ]);
+  assert.doesNotMatch(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled in your wallet/u);
 
   // Switch profile stays on web-1 rather than dropping back to the wallet chooser sheet.
   order.length = 0;
@@ -1564,7 +1573,7 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
   await settle();
   assert.equal(slots.sheet.open, false);
   assert.deepEqual(order, [
-    ["prepare", "web-1", false],
+    ["prepare", null, false],
     ["disconnect", "web-1"],
     ["prepare", "web-1", false],
     ["select", "web-1"],
