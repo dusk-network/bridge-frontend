@@ -11,7 +11,7 @@ import { toDuskName } from "@duskdomains/sdk/names";
 import { entryId, minedTransfer, readActivity, recordActivity, saveActivity, updateActivity, useActivityNetwork } from "./activity.js";
 import { NOTICE_WORDS, createArrivalNotice, createEndWatch } from "./arrival-notice.js";
 import { bridgeRoutes, getBridgeRoute } from "./bridge-routes.js";
-import { assetChoices, cardRoute, entryRoutes, flipRoute, followsWallets, handedOverRecipient, primaryButton, routeBetween } from "./bridge-card.js";
+import { assetChoices, cardRoute, entryRoutes, fixedSide, flipRoute, followsWallets, handedOverRecipient, onlyAsset, onlyNetwork, primaryButton, routeBetween, routeFamily } from "./bridge-card.js";
 import { claimReminder } from "./calendar.js";
 import { createClaimWatch } from "./claim-watch.js";
 import { showCopied } from "./copied.js";
@@ -27,6 +27,7 @@ import { duskEvmNetwork, submitDuskEvmWithdrawal } from "./duskevm-withdrawal.js
 import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvmState, initializeEvmWallet, subscribeEvmWallet } from "./evm-wallet.js";
 import { fitAmounts } from "./fit.js";
 import { createFormReads } from "./form-reads.js";
+import { createMotion, foldSections } from "./motion.js";
 import { amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatMaxFee, formatToken, formatUnitsGrouped } from "./format.js";
 import { HYPERLANE_GAS, U64_MAX, duskRecipientHash } from "./hyperlane.js";
 import { inboundCharge, sendToDusk } from "./hyperlane-evm.js";
@@ -243,6 +244,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   root.innerHTML = `<button type="button" class="skip" data-action="skip">Skip to content</button><div data-slot="strip"></div><div data-slot="header"></div><div class="page-slot" data-slot="main"></div><div data-slot="footer"></div><dialog class="sheet" data-slot="sheet" aria-labelledby="sheet-title"></dialog><div class="sr-only" aria-live="polite" data-slot="live"></div>`;
   const slot = (name) => root.querySelector(`[data-slot="${name}"]`);
   const dialog = slot("sheet");
+  const motion = createMotion(slot("main"));
   let sheetOpener = null;
 
   function announce(text) {
@@ -338,6 +340,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const active = globalThis.document?.activeElement;
     const selector = controlSelector(active);
     const keep = active && slot("main").contains(active) && selector ? { selector, start: active.selectionStart, end: active.selectionEnd } : null;
+    motion.drawing();
     slot("main").innerHTML = next;
     for (const field of slot("main").querySelectorAll(".wrap-input")) fitHeight(field);
     fitAmounts(slot("main"));
@@ -353,6 +356,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         } catch {}
       }
     } else if (focus) slot("main").querySelector("#main")?.focus({ preventScroll: false });
+    motion.drawn();
   }
 
   function render(options) {
@@ -441,6 +445,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     form.error = "";
     form.approvalNote = "";
     form.fromMax = false;
+    // An amount is of what's sent: another asset starts from none, so 100 EURd never becomes 100 DUSK.
+    if (before && before.token.symbol !== route.token.symbol) form.amount = "";
     if (before?.to.kind !== route.to.kind) {
       form.recipientInput = "";
       form.recipientEditing = false;
@@ -622,7 +628,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     // ERC20 or BEP20 DUSK on Ethereum and BNB Smart Chain, DUSK on Dusk and DuskEVM.
     const { receive: receiveUnit, send: unit } = routeUnits(route);
     const menu = state.form.menu;
-    const assets = menu ? assetChoices(routes, route, menu.side) : [];
+    const choices = { from: assetChoices(routes, route, "from"), to: assetChoices(routes, route, "to") };
+    const assets = menu ? choices[menu.side] : [];
     const networkChoices = assets.find(({ symbol }) => symbol === menu?.asset)?.networks ?? [];
     const networks = networkChoices.map((choice) => {
       const option = routeOf(choice.id);
@@ -676,6 +683,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       label: "Recipient",
       line,
       looking: typed?.pending ? typed.name : "",
+      family: routeFamily(routes, route, "to"),
+      fixed: fixedSide(choices.to),
       net: netOf(route.to.id),
       placeholder: route.to.kind === "dusk" ? "Account or .dusk name" : "0x…",
       resolved,
@@ -746,10 +755,13 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         balance: balance.text,
         balanceExact: balance.exact,
         balanceLabel: route.signer === "dusk" && !(route.mode === "hyperlane" && !route.hyperlane.native) ? "Public balance" : "Balance",
+        family: routeFamily(routes, route, "from"),
+        fixed: fixedSide(choices.from),
         net: netOf(route.from.id),
       },
       assets,
-      menu,
+      // Back to the assets where there's more than one; on a phone, a sheet over the page.
+      menu: menu && { ...menu, back: assets.length > 1, modal: Boolean(narrowPicker?.matches) },
       needsCount: transfersVm().needs,
       networks,
       notice,
@@ -767,6 +779,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       routeOpen: state.form.routeOpen,
       routeRows: route.paused ? [] : routeDetailRows(route, quote),
       status: statusLine(routeStatus.get(route), { amountLux: quote.amountLux }),
+      symbol: route.token.symbol,
       tab: "bridge",
       to: toVm,
       unit,
@@ -2602,9 +2615,33 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     focusPicker(side);
   }
 
+  /** The asset a side's picker opens on, where it has only one: its networks come first. */
+  const pickerAsset = (side) => onlyAsset(assetChoices(routes, formRoute(), side));
+
+  /**
+   * A pick of the route `next` on `side`: the picker closes, and what else it
+   * changed is said, as it may be out of sight: the other side, to match,
+   * and an amount typed in another asset, cleared.
+   */
+  function pickRoute(side, next) {
+    const before = formRoute();
+    const typed = state.form.amount;
+    setPair(next);
+    renderMain();
+    focusPicker(side);
+    const other = side === "to" ? "from" : "to";
+    const unitOf = (route) => routeUnits(route)[other === "from" ? "send" : "receive"];
+    const moved = before && next.id !== before.id && (before[other].id !== next[other].id || unitOf(before) !== unitOf(next));
+    const words = [
+      moved ? `${other === "from" ? "From" : "To"} is now ${unitOf(next)} on ${networkName(cfg, next[other].id)}.` : "",
+      typed && !state.form.amount ? "The amount was cleared." : "",
+    ].filter(Boolean);
+    if (words.length) announce(words.join(" "));
+  }
+
   function backToAssets() {
     const menu = state.form?.menu;
-    if (!menu?.asset) return;
+    if (!menu?.asset || pickerAsset(menu.side)) return;
     const { side, asset } = menu;
     state.form.menu = { side };
     renderMain();
@@ -2639,7 +2676,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      if (inside && state.form.menu.asset) backToAssets();
+      if (inside && state.form.menu.asset && !pickerAsset(state.form.menu.side)) backToAssets();
       else closePicker();
     }
   };
@@ -2795,7 +2832,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       "open-menu": () => {
         const side = target.dataset.side;
         if (state.form.menu?.side === side) return closePicker();
-        state.form.menu = { side };
+        const asset = pickerAsset(side);
+        state.form.menu = asset ? { asset, side } : { side };
         renderMain();
         focusPickerOption();
       },
@@ -2809,23 +2847,27 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       "pick-asset": () => {
         const side = state.form?.menu?.side;
         if (!side) return;
-        state.form.menu = { side, asset: target.dataset.asset };
+        const asset = target.dataset.asset;
+        // An asset with one network that runs takes it: there's nothing more to choose.
+        const only = onlyNetwork(assetChoices(routes, formRoute(), side).find(({ symbol }) => symbol === asset));
+        if (only) return pickRoute(side, routeOf(only));
+        state.form.menu = { side, asset };
         renderMain();
         focusPickerOption();
       },
       "pick-net": () => {
         const menu = state.form?.menu;
         const next = routes.find(({ id }) => id === target.dataset.route);
-        if (!menu?.asset || !next || target.getAttribute("aria-disabled") === "true") return;
-        setPair(next);
-        renderMain();
-        focusPicker(menu.side);
+        // A paused route can't be picked, but the one the card is on stays chosen.
+        if (!menu?.asset || !next || (next.paused && next.id !== state.form.routeId)) return;
+        pickRoute(menu.side, next);
       },
       flip: () => {
         const back = flipRoute(routes, formRoute());
         if (!back) return;
         setPair(back);
         renderMain();
+        motion.turn();
         root.querySelector('[data-action="flip"]')?.focus();
       },
       settings: () => {
@@ -2896,6 +2938,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (dialog.open) fitAmounts(dialog);
   };
   globalThis.addEventListener?.("resize", fitAll);
+  // A button shows it's pressed on a touch too: Safari on iOS sets :active only where a touch is listened for.
+  root.addEventListener("touchstart", () => {}, { passive: true });
+  foldSections(root);
   root.addEventListener("toggle", fitAll, true);
   globalThis.document?.fonts?.addEventListener?.("loadingdone", fitAll);
 
