@@ -1533,7 +1533,19 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
     },
   };
 
-  const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { account: null, wallet: multiWallet });
+  globalThis.ethereum = {
+    on: () => {},
+    removeListener: () => {},
+    request: async ({ method }) => {
+      if (method === "eth_accounts") return [EVM];
+      if (method === "eth_chainId") return "0x1";
+      if (method === "wallet_switchEthereumChain") throw Object.assign(new Error("User rejected"), { code: 4001 });
+      return [];
+    },
+  };
+  t.after(() => { delete globalThis.ethereum; });
+
+  const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { account: null, wallet: multiWallet });
   await root.press({ action: "connect-dusk" });
   assert.equal(slots.sheet.open, true);
   assert.match(slots.sheet.innerHTML, /Dusk Wallet/u);
@@ -1566,6 +1578,16 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
     ["connect", "bridge_recipient"],
   ]);
   assert.doesNotMatch(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled in your wallet/u);
+
+  // Unchanged Dusk refresh while Dusk is already connected must NOT clear an EVM refusal message on the card.
+  await root.press({ action: "switch-chain" });
+  await settle();
+  await root.press({ action: "close-menu" });
+  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled in your wallet/u);
+  for (const fn of listeners) fn({ ...multiWallet.state });
+  await settle();
+  await root.press({ action: "close-menu" });
+  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled in your wallet/u);
 
   // Switch profile stays on web-1 rather than dropping back to the wallet chooser sheet.
   order.length = 0;

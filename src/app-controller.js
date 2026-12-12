@@ -3166,7 +3166,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         // No profile before and none now is no change.
         if ((next.selectedProfile?.account ?? null) !== previous) walletMoved();
         state.duskState = next;
-        if (duskAccount()) forgetConnectRefusal();
+        if (changed && duskAccount()) forgetConnectRefusal();
         lookUpName(duskAccount());
         if (changed) {
           closeOutdatedReview();
