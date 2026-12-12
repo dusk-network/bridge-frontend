@@ -2516,17 +2516,17 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   // Wallets
   // -------------------------------------------------------------------------
 
-  async function connectDusk(opener, from = newAttempt()) {
+  async function connectDusk(opener, from = newAttempt(), providerId = "") {
     try {
       if (!state.dusk && duskInitPromise) await duskInitPromise;
       if (!state.dusk) return;
       // Several wallets, or not the one chosen before: you choose, Dusk Connect won't.
-      if (state.dusk.choices.length) {
+      if (!providerId && state.dusk.choices.length) {
         openSheet("wallets", opener);
         return;
       }
-      prepareDuskGesture({ keepOpenForFlow: false });
-      await state.dusk.connect();
+      prepareDuskGesture({ keepOpenForFlow: false, ...(providerId ? { providerId } : {}) });
+      await state.dusk.connect(providerId || undefined);
       forgetConnectRefusal();
       if (duskAccount()) {
         announce("Dusk Wallet connected.");
@@ -2542,13 +2542,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   async function chooseDusk(id) {
     closeSheet();
-    const from = newAttempt();
-    try {
-      if (state.dusk?.isWebPopup) prepareDuskGesture({ keepOpenForFlow: false });
-      await state.dusk.connect(id);
-    } catch (error) {
-      showError(friendlyWalletError(error, "dusk"), from);
-    }
+    return connectDusk(null, newAttempt(), id);
   }
 
   async function connectEvm() {
@@ -2918,13 +2912,15 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         closeSheet();
         const from = newAttempt();
         // The wallet asks which profile again once this page let go of this one, and only then.
+        const providerId = state.dusk?.state?.providerId ?? "";
         const webPopup = Boolean(state.dusk?.isWebPopup);
         prepareDuskGesture({ keepOpenForFlow: false });
         const failed = await disconnectDusk(state.dusk, { cancelled: POPUP_BLOCKED_CANCELLED });
         if (failed) return showError(failed, from);
         if (webPopup) state.popupBlockedSubtitle = "Dusk Wallet disconnected. Press below to choose another profile.";
         try {
-          await connectDusk(null, from);
+          const sameStillPresent = Boolean(providerId && state.dusk?.choices?.some((choice) => choice.id === providerId));
+          await connectDusk(null, from, sameStillPresent ? providerId : "");
         } finally {
           state.popupBlockedSubtitle = "";
         }

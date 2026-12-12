@@ -1474,3 +1474,100 @@ test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane 
   assert.match(page2.slots.sheet.innerHTML, /data-action="close-sheet"/u);
   assert.deepEqual(JSON.parse(globalThis.localStorage.getItem(`dusk-bridge:activity:v2:${cfg.profile}`) ?? "[]"), []);
 });
+
+test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture synchronously, uses connect error copy on cancel, and Switch profile keeps the chosen wallet", async (t) => {
+  const order = [];
+  const listeners = new Set();
+  let failNextConnect = true;
+  const multiWallet = {
+    connect: async (opts) => {
+      order.push(["connect", opts?.reason]);
+      if (failNextConnect) {
+        failNextConnect = false;
+        throw Object.assign(new Error("User rejected"), { code: 4001 });
+      }
+      multiWallet.state = {
+        ...multiWallet.state,
+        authorized: true,
+        selectedProfile: { account: ACCOUNT, profileId: "p0" },
+      };
+      for (const fn of listeners) fn(multiWallet.state);
+      return [multiWallet.state.selectedProfile];
+    },
+    disconnect: async () => {
+      order.push(["disconnect", multiWallet.state.providerId]);
+      multiWallet.state = { ...multiWallet.state, authorized: false, selectedProfile: null };
+      for (const fn of listeners) fn(multiWallet.state);
+      return true;
+    },
+    prepareProviderGesture: (providerId, opts) => {
+      order.push(["prepare", providerId ?? multiWallet.state.providerId, opts?.keepOpenForFlow]);
+      return (providerId ?? multiWallet.state.providerId) === "web-1";
+    },
+    provider: null,
+    providers: [
+      { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
+      { name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" },
+    ],
+    ready: async () => {},
+    refresh: async () => multiWallet.state,
+    selectProvider: async (id) => {
+      order.push(["select", id]);
+      multiWallet.provider = { isDusk: true };
+      multiWallet.state = { ...multiWallet.state, providerId: id };
+      return multiWallet.state;
+    },
+    state: {
+      authorized: false,
+      chainId: "dusk:2",
+      installed: true,
+      providerId: null,
+      selectedProfile: null,
+    },
+    subscribe: (fn) => {
+      listeners.add(fn);
+      fn(multiWallet.state);
+      return () => listeners.delete(fn);
+    },
+  };
+
+  const { root, slots } = await openPage(t, "#/transfers", [], { account: null, wallet: multiWallet });
+  await root.press({ action: "connect-dusk" });
+  assert.equal(slots.sheet.open, true);
+  assert.match(slots.sheet.innerHTML, /Dusk Wallet/u);
+  assert.match(slots.sheet.innerHTML, /Browser extension/u);
+  assert.match(slots.sheet.innerHTML, /Dusk Web Wallet/u);
+  assert.match(slots.sheet.innerHTML, /Web wallet/u);
+
+  // First pick cancels in the wallet: shows connect-cancelled wording, not send-rejected wording.
+  await root.press({ action: "choose-dusk", wallet: "web-1" });
+  await settle();
+  const afterCancel = partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
+  assert.equal(afterCancel, "Cancelled in your wallet");
+  assert.doesNotMatch(afterCancel, /Nothing was sent/u);
+
+  // Second pick succeeds: gesture prepared synchronously by providerId before selectProvider and connect.
+  order.length = 0;
+  await root.press({ action: "connect-dusk" });
+  assert.equal(slots.sheet.open, true);
+  await root.press({ action: "choose-dusk", wallet: "web-1" });
+  await settle();
+  assert.deepEqual(order, [
+    ["prepare", "web-1", false],
+    ["select", "web-1"],
+    ["connect", "bridge_recipient"],
+  ]);
+
+  // Switch profile stays on web-1 rather than dropping back to the wallet chooser sheet.
+  order.length = 0;
+  await root.press({ action: "dusk-other-profile" });
+  await settle();
+  assert.equal(slots.sheet.open, false);
+  assert.deepEqual(order, [
+    ["prepare", "web-1", false],
+    ["disconnect", "web-1"],
+    ["prepare", "web-1", false],
+    ["select", "web-1"],
+    ["connect", "bridge_recipient"],
+  ]);
+});

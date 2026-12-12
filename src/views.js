@@ -790,15 +790,30 @@ export function contractsSheet(vm) {
   return `<div class="sheet-head"><div><h2 id="sheet-title">About · ${html(vm.badge)}</h2></div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div><div class="sheet-body">${about}${servers}${sections}${details}</div>`;
 }
 
-/** The Dusk wallets installed, to choose the one this page uses: by name, and the ID each gives itself. */
+const WALLET_TRANSPORT_LABEL = {
+  extension: "Browser extension",
+  mobile: "Mobile wallet",
+  web: "Web wallet",
+};
+
+/** The Dusk wallets available, to choose the one this page uses: by name, and transport or ID. */
 export function walletsSheet(vm) {
+  const byTransport = new Map();
+  for (const wallet of vm.wallets) {
+    if (wallet.transport) byTransport.set(wallet.transport, (byTransport.get(wallet.transport) ?? 0) + 1);
+  }
+  const subtitleOf = (wallet) => {
+    const label = wallet.transport ? WALLET_TRANSPORT_LABEL[wallet.transport] : "";
+    if (!label) return wallet.rdns;
+    return (byTransport.get(wallet.transport) ?? 0) > 1 ? `${label} · ${wallet.rdns}` : label;
+  };
   const rows = vm.wallets
     .map(
       (wallet) =>
-        `<li><button type="button" class="netopt" data-action="choose-dusk" data-wallet="${html(wallet.id)}"><span class="av">${icon("wallet")}</span><span><span class="nm">${html(wallet.name)}</span><span class="sb">${html(wallet.rdns)}</span></span>${icon("chev-r")}</button></li>`,
+        `<li><button type="button" class="netopt" data-action="choose-dusk" data-wallet="${html(wallet.id)}"><span class="av">${icon("wallet")}</span><span><span class="nm">${html(wallet.name)}</span><span class="sb">${html(subtitleOf(wallet))}</span></span>${icon("chev-r")}</button></li>`,
     )
     .join("");
-  return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${vm.wallets.length > 1 ? "" : `<p class="sub">The wallet you used here before isn't installed.</p>`}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
+  return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${vm.wallets.length > 1 ? "" : `<p class="sub">The wallet you used here before isn't available.</p>`}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
   <div class="sheet-body"><ul class="group wallets">${rows}</ul></div>`;
 }
 

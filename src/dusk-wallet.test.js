@@ -8,6 +8,7 @@ import {
   buildContractCallRequest,
   buildTransferRequest,
   createDuskConnection,
+  disconnectDusk,
   isOutcomeUnknownError,
   isRecoverableDuskSessionError,
   prepareDuskGesture,
@@ -185,6 +186,10 @@ function installWallet({ account = ALICE, during, name = "Dusk Wallet", profileN
         wallet.authorized = true;
         return profiles();
       }
+      if (method === "dusk_disconnect") {
+        wallet.authorized = false;
+        return true;
+      }
       if (method === "dusk_switchNetwork") return null;
       if (method === "dusk_sendTransaction") {
         wallet.sent.push(params);
@@ -204,8 +209,15 @@ test("with two Dusk wallets installed, Connect asks which one, and the page keep
   installWallet();
   const pie = installWallet({ account: BOB, name: "Piewallet", rdns: "com.piewallet" });
   const dusk = await createDuskConnection();
-  // Neither is taken on the page's behalf: both are offered, by name.
-  assert.deepEqual(dusk.choices.map(({ name, rdns }) => [name, rdns]), [["Dusk Wallet", "network.dusk.wallet"], ["Piewallet", "com.piewallet"]]);
+  // Neither is taken on the page's behalf: extensions and Dusk Web Wallet are offered, in transport order.
+  assert.deepEqual(
+    dusk.choices.map(({ name, rdns, transport }) => [name, rdns, transport ?? "extension"]),
+    [
+      ["Dusk Wallet", "network.dusk.wallet", "extension"],
+      ["Piewallet", "com.piewallet", "extension"],
+      ["Dusk Web Wallet", "network.dusk.web-wallet", "web"],
+    ],
+  );
   assert.equal(dusk.state.selectedProfile, null);
   await dusk.connect(dusk.choices.find((choice) => choice.name === "Piewallet").id);
   assert.equal(dusk.state.selectedProfile.account, BOB);
@@ -235,14 +247,14 @@ test("with two wallets, a connection cancelled in the wallet leaves the choice o
   installWallet({ account: BOB, name: "Piewallet", rdns: "com.piewallet" });
   const dusk = await createDuskConnection();
   await assert.rejects(dusk.connect(pick(dusk, "Dusk Wallet")), { code: 4001 });
-  // Nothing connected: the next Connect offers both again.
-  assert.deepEqual(dusk.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet"]);
+  // Nothing connected: the next Connect offers all wallets again.
+  assert.deepEqual(dusk.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet", "Dusk Web Wallet"]);
 
   openPage({ storage });
   installWallet({ during: refuse });
   installWallet({ account: BOB, name: "Piewallet", rdns: "com.piewallet" });
   const next = await createDuskConnection();
-  assert.deepEqual(next.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet"]);
+  assert.deepEqual(next.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet", "Dusk Web Wallet"]);
   await next.connect(pick(next, "Piewallet"));
   assert.equal(next.state.selectedProfile.account, BOB);
   assert.deepEqual(next.choices, []);
@@ -260,14 +272,14 @@ test("with two wallets, one that doesn't answer when chosen leaves the choice op
   for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(10_000);
   await assert.rejects(choosing, { name: "DuskWalletRequestTimeoutError" });
-  assert.deepEqual(dusk.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet"]);
+  assert.deepEqual(dusk.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet", "Dusk Web Wallet"]);
 
   // Reloaded, with Dusk Wallet answering again: still not taken for you.
   openPage({ storage });
   installWallet();
   installWallet({ account: BOB, name: "Piewallet", rdns: "com.piewallet" });
   const next = await createDuskConnection();
-  assert.deepEqual(next.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet"]);
+  assert.deepEqual(next.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet", "Dusk Web Wallet"]);
 });
 
 test("a wallet chosen before that's gone isn't swapped for the one installed now: Connect asks", async () => {
@@ -278,13 +290,13 @@ test("a wallet chosen before that's gone isn't swapped for the one installed now
   const before = await createDuskConnection();
   await before.connect(before.choices.find((choice) => choice.name === "Piewallet").id);
 
-  // Piewallet was removed; Dusk Wallet alone is left.
+  // Piewallet was removed; Dusk Wallet and Dusk Web Wallet remain, and neither is substituted silently.
   openPage({ storage });
   const left = installWallet();
   const dusk = await createDuskConnection();
-  assert.deepEqual(dusk.choices.map((choice) => choice.name), ["Dusk Wallet"]);
+  assert.deepEqual(dusk.choices.map((choice) => choice.name), ["Dusk Wallet", "Dusk Web Wallet"]);
   assert.equal(dusk.state.selectedProfile, null);
-  await dusk.connect(dusk.choices[0].id);
+  await dusk.connect(pick(dusk, "Dusk Wallet"));
   assert.equal(dusk.state.selectedProfile.account, ALICE);
   assert.equal(left.authorized, true);
 });
@@ -294,13 +306,13 @@ test("the .dusk name Dusk Wallet sends reaches the page whole, however long; any
   openPage();
   installWallet({ profileName: long });
   const dusk = await createDuskConnection();
-  await dusk.connect();
+  await dusk.connect(pick(dusk, "Dusk Wallet"));
   assert.equal(dusk.state.selectedProfile.name, long);
   for (const sent of ["Alice.dusk", "alice.dusk<b>", "alice"]) {
     openPage();
     installWallet({ profileName: sent });
     const other = await createDuskConnection();
-    await other.connect();
+    await other.connect(pick(other, "Dusk Wallet"));
     assert.equal(other.state.selectedProfile.account, ALICE);
     assert.equal(other.state.selectedProfile.name, undefined, sent);
   }
@@ -312,7 +324,7 @@ test("a wallet that locks while the page connects it to send sends nothing, and 
     // Asked to connect, it locks before it answers: the site's session ended.
     during: (method, self) => method === "dusk_requestProfiles" && self.emit("disconnect", { code: 4900 }),
   });
-  const dusk = await createDuskConnection();
+  const dusk = await createDuskConnection({ connectUrl: "" });
   assert.equal(dusk.state.selectedProfile, null);
   const review = { busy: true };
   const said = [];
@@ -329,7 +341,7 @@ test("a wallet slow to answer as the page opens shows as installed, not missing"
   t.mock.timers.enable({ apis: ["setTimeout"] });
   openPage();
   installWallet({ stall: true });
-  const opening = createDuskConnection();
+  const opening = createDuskConnection({ connectUrl: "" });
   // Dusk Connect gives up on a read after 10 seconds.
   for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   t.mock.timers.tick(10_000);
@@ -338,7 +350,7 @@ test("a wallet slow to answer as the page opens shows as installed, not missing"
   assert.deepEqual(dusk.choices, []);
 });
 
-test("without a browser extension, Dusk Web Wallet popup fallback activates and prepares synchronously on gesture; an installed extension stays preferred", async () => {
+test("Dusk Web Wallet auto-selects when alone, coexists with an unauthorized extension via chooser + providerId gesture prep, and yields to a returning authorized extension until disconnect", async () => {
   const opened = [];
   openPage();
   globalThis.window.open = (url) => {
@@ -346,28 +358,61 @@ test("without a browser extension, Dusk Web Wallet popup fallback activates and 
     opened.push({ url, win });
     return win;
   };
-  const fallback = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
-  assert.equal(fallback.state.installed, true);
-  assert.equal(fallback.isWebPopup, true);
-  assert.deepEqual(fallback.choices, []);
+  // 1. 0 extensions -> 1-click Dusk Web Wallet auto-selected.
+  const webOnly = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
+  assert.equal(webOnly.state.installed, true);
+  assert.equal(webOnly.isWebPopup, true);
+  assert.deepEqual(webOnly.choices, []);
   assert.equal(prepareDuskGesture({ expected: { account: ALICE, chainId: "dusk:2" }, keepOpenForFlow: true }), true);
   assert.equal(opened.length, 1);
   assert.equal(opened[0].url, "https://apps.testnet.dusk.network/wallet/connect.html");
-  fallback.wallet.destroy();
+  webOnly.wallet.destroy();
 
-  // When an extension is installed, it stays preferred and prepareDuskGesture is a safe no-op.
+  // 2. 1 unauthorized extension + Web Wallet -> both offered in choices; choosing Web Wallet prepares popup synchronously by providerId.
+  opened.length = 0;
+  openPage();
+  globalThis.window.open = (url) => {
+    const win = { closed: false, close() { this.closed = true; }, focus() {}, postMessage() {} };
+    opened.push({ url, win });
+    return win;
+  };
+  installWallet();
+  const both = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
+  assert.equal(both.state.installed, true);
+  assert.deepEqual(
+    both.choices.map(({ name, transport }) => [name, transport ?? "extension"]),
+    [
+      ["Dusk Wallet", "extension"],
+      ["Dusk Web Wallet", "web"],
+    ],
+  );
+  const extChoice = both.choices.find((choice) => choice.name === "Dusk Wallet");
+  const webChoice = both.choices.find((choice) => choice.name === "Dusk Web Wallet");
+  assert.equal(prepareDuskGesture({ keepOpenForFlow: false, providerId: extChoice.id }), false);
+  assert.deepEqual(opened, []);
+  assert.equal(prepareDuskGesture({ keepOpenForFlow: false, providerId: webChoice.id }), true);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].url, "https://apps.testnet.dusk.network/wallet/connect.html");
+  both.wallet.destroy();
+
+  // 3. 1 already-authorized returning extension + Web Wallet -> returning extension reconnects silently; disconnect reopens both choices.
   opened.length = 0;
   openPage();
   globalThis.window.open = () => {
     opened.push("unexpected");
     return null;
   };
-  installWallet();
-  const ext = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
-  assert.equal(ext.state.installed, true);
-  assert.equal(ext.isWebPopup, false);
+  installWallet().authorized = true;
+  const returning = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
+  assert.equal(returning.state.installed, true);
+  assert.equal(returning.state.authorized, true);
+  assert.equal(returning.isWebPopup, false);
+  assert.deepEqual(returning.choices, []);
   assert.equal(prepareDuskGesture({ keepOpenForFlow: true }), false);
   assert.deepEqual(opened, []);
+  assert.equal(await disconnectDusk(returning), "");
+  assert.deepEqual(returning.choices.map(({ name }) => name), ["Dusk Wallet", "Dusk Web Wallet"]);
+  returning.wallet.destroy();
 });
 
 test("omitting the optional account still pins both resolved account and chainId before the first popup send", async () => {

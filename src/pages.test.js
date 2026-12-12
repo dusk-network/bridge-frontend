@@ -1173,6 +1173,35 @@ test("with more than one Dusk wallet to choose from, each button shows its own w
   ]);
   // A wallet's own words can't break out of the attribute.
   assert.ok(sheet.includes('data-wallet="b&lt;"'));
+
+  // Typed transports display clean transport labels, adding rdns only when two wallets share a transport.
+  const multi = walletsSheet({
+    wallets: [
+      { id: "ext", name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension" },
+      { id: "web", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web" },
+      { id: "mob", name: "Dusk Mobile", rdns: "network.dusk.mobile", transport: "mobile" },
+    ],
+  });
+  const multiButtons = [...multi.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
+  assert.deepEqual(multiButtons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
+    ["ext", "Dusk Wallet Browser extension"],
+    ["web", "Dusk Web Wallet Web wallet"],
+    ["mob", "Dusk Mobile Mobile wallet"],
+  ]);
+
+  const twoExtensions = walletsSheet({
+    wallets: [
+      { id: "ext-1", name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension" },
+      { id: "ext-2", name: "Piewallet", rdns: "com.piewallet", transport: "extension" },
+      { id: "web", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web" },
+    ],
+  });
+  const twoExtButtons = [...twoExtensions.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
+  assert.deepEqual(twoExtButtons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
+    ["ext-1", "Dusk Wallet Browser extension · network.dusk.wallet"],
+    ["ext-2", "Piewallet Browser extension · com.piewallet"],
+    ["web", "Dusk Web Wallet Web wallet"],
+  ]);
 });
 
 // That a fee or the network says something before sending: by a short phrase each.

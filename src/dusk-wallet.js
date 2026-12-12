@@ -14,7 +14,7 @@ import { webStorageAllowed } from "./page-storage.js";
 // is read from the deployment's own node (see dusk-node.js).
 let wallet;
 
-function webPopupFallback({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
+function webWalletProvider({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
   const url = connectUrl !== undefined ? connectUrl : config.dusk.webWalletConnectUrl;
   const allowHttp = allowLocalHttp !== undefined ? allowLocalHttp : config.dusk.webWalletAllowLocalHttp;
   if (!url || typeof globalThis.window === "undefined") return null;
@@ -32,13 +32,14 @@ function webPopupFallback({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
 export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
   // Dusk Connect remembers the wallet last used in Web Storage, and can't
   // start where the browser denies it: there, it isn't asked to.
-  // Installed browser extensions stay preferred automatically; the standalone
-  // web wallet popup provider is activated only as a fallback when none exist.
+  // Standalone Dusk Web Wallet is registered as a first-class provider alongside
+  // any installed browser extensions so returning authorized extensions reconnect
+  // silently while new/disconnected users can pick either wallet.
   if (!wallet) {
-    const fallbackProvider = webPopupFallback({ allowLocalHttp, connectUrl, onPopupBlocked });
+    const webWallet = webWalletProvider({ allowLocalHttp, connectUrl, onPopupBlocked });
     wallet = createDuskWallet({
       ...(webStorageAllowed() ? {} : { rememberLastUsedProvider: false }),
-      ...(fallbackProvider ? { fallbackProvider } : {}),
+      ...(webWallet ? { providers: [webWallet] } : {}),
     });
   }
   // A wallet slow to answer as the page opens is still installed: the page
@@ -58,7 +59,14 @@ export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopup
     get choices() {
       const installed = wallet.providers;
       const open = !wallet.provider || (installed.length > 1 && !wallet.state.authorized);
-      return open ? installed.map(({ name, rdns, uuid }) => ({ id: uuid, name, rdns })) : [];
+      return open
+        ? installed.map(({ name, rdns, transport, uuid }) => ({
+            id: uuid,
+            name,
+            rdns,
+            ...(transport ? { transport } : {}),
+          }))
+        : [];
     },
     /** Connects, with the wallet chosen (`id`) where there was a choice. */
     async connect(id) {
@@ -79,17 +87,23 @@ export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopup
 }
 
 /**
- * Prepares the web-wallet popup synchronously inside a user gesture before
- * async pre-flight awaits or multi-step flows (connect -> switchChain -> send),
- * preserving transient activation on Safari/iOS. No-ops for browser extensions.
+ * Prepares a gesture-gated provider (such as Dusk Web Wallet or a future mobile
+ * wallet transport) synchronously inside a user click/tap handler before
+ * `selectProvider` / async pre-flight awaits or multi-step flows, preserving
+ * transient activation on Safari/iOS. No-ops for browser extensions.
  */
-export function prepareDuskGesture({ expected, keepOpenForFlow = false } = {}) {
-  const provider = wallet?.provider;
-  if (!provider || !isWebPopupProvider(provider)) return false;
-  return provider.prepareFromGesture({
+export function prepareDuskGesture({ expected, keepOpenForFlow = false, providerId } = {}) {
+  if (!wallet) return false;
+  const options = {
     keepOpenForFlow,
     ...(expected ? { expected } : {}),
-  });
+  };
+  if (typeof wallet.prepareProviderGesture === "function") {
+    return wallet.prepareProviderGesture(providerId, options);
+  }
+  const provider = wallet.provider;
+  if (!provider || !isWebPopupProvider(provider)) return false;
+  return provider.prepareFromGesture(options);
 }
 
 /** Whether the user dismissed Bridge's blocked-popup recovery sheet before Dusk Wallet opened. */
