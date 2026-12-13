@@ -3077,6 +3077,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         const previous = duskProfile(state.duskState)?.account ?? null;
         const nextAccount = duskProfile(next)?.account ?? null;
         const changed = nextAccount !== previous;
+        const lockedChanged = (next.session?.status === "locked") !== (state.duskState.session?.status === "locked");
+        const availableChanged = (next.providers?.length > 0) !== (state.duskState.providers?.length > 0);
         // No profile before and none now is no change.
         if (changed) walletMoved();
         state.duskState = next;
@@ -3093,7 +3095,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           if (isCardPage()) void loadReads();
         }
         renderChrome();
-        if (changed || !isCardPage()) renderMain();
+        if (changed || lockedChanged || availableChanged || !isCardPage()) renderMain();
       });
       subscribeEvmWallet((next) => {
         const moved = evmMoved(state.evmState, next);

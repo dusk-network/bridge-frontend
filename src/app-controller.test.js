@@ -1441,3 +1441,25 @@ test("a missing wallet hides the withdrawal action and has no proof submitter", 
   assert.equal(connectedProofSubmitter(), null);
   assert.doesNotMatch(slots.main.innerHTML, /data-action="withdrawal-prove"/u);
 });
+
+test("hydrating a locked extension updates both header and transfer card CTA to Unlock Dusk Wallet", async (t) => {
+  let listener;
+  const wallet = {
+    ...duskWallet(null),
+    subscribe: (fn) => {
+      listener = fn;
+      fn(wallet.state);
+      return () => {};
+    },
+  };
+  const { slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { wallet });
+  assert.match(slots.header.innerHTML, /Connect Dusk Wallet/u);
+  assert.match(slots.main.innerHTML, /Connect Dusk Wallet/u);
+
+  wallet.state = { ...wallet.state, session: { status: "locked", network: { chainId: cfg.dusk.chainId } } };
+  listener(wallet.state);
+  await settle();
+  assert.match(slots.header.innerHTML, /Unlock Dusk Wallet/u);
+  assert.match(slots.main.innerHTML, /Unlock Dusk Wallet/u);
+  assert.doesNotMatch(slots.main.innerHTML, /Connect Dusk Wallet/u);
+});
