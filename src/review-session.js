@@ -8,7 +8,7 @@
 // double-click on Review must not land on it.
 
 import { isOutcomeUnknownError } from "./dusk-wallet.js";
-import { LATER_STEP_CANCELLED, duskWalletChanged, friendlyWalletError, walletCancelled } from "./transfer-view.js";
+import { LATER_STEP_CANCELLED, OUTCOME_UNKNOWN_ERROR, duskWalletChanged, friendlyWalletError, walletCancelled } from "./transfer-view.js";
 
 /** What a review says once its wallet switched account: it can't be confirmed. */
 export const SIGNER_MOVED = Object.freeze({
@@ -124,11 +124,13 @@ export function notSent(review, error, { announce, wallet = "dusk" }) {
   if (moved || changed || unknown) review.stale = true;
   review.error = moved
     ? SIGNER_MOVED[moved]
-    : changed
-      ? `${changed}, so nothing was sent. Close it and review again.`
-      : review.current > 0 && walletCancelled(error)
-        ? LATER_STEP_CANCELLED
-        : friendlyWalletError(error, wallet);
+    : unknown
+      ? OUTCOME_UNKNOWN_ERROR
+      : changed
+        ? `${changed}, so nothing was sent. Close it and review again.`
+        : review.current > 0 && walletCancelled(error)
+          ? LATER_STEP_CANCELLED
+          : friendlyWalletError(error, wallet);
   announce(review.error);
   return review;
 }

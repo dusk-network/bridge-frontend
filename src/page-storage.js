@@ -22,8 +22,5 @@ function memoryStorage() {
   });
 }
 
-/** Whether the page can keep anything in this browser past the visit. */
-export const webStorageAllowed = () => Boolean(browserStorage());
-
 /** localStorage, or this visit's memory where the browser denies it. */
 export const pageStorage = () => browserStorage() ?? (memory ??= memoryStorage());

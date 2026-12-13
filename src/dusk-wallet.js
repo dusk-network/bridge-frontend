@@ -105,6 +105,7 @@ export function isOutcomeUnknownError(error) {
   return (
     isDuskError(error, "outcome_unknown") ||
     error?.submission === "unknown" ||
+    error?.data?.sent === "unknown" ||
     (error?.code === 4900 && error?.data?.reason === "outcome_unknown")
   );
 }
@@ -162,7 +163,7 @@ async function withDuskSession(operation, reviewed, beforeSend = () => {}, chain
     return await operation(expected);
   } catch (error) {
     if (!isRecoverableDuskSessionError(error)) {
-      closePreparedDuskPopup();
+      if (!isOutcomeUnknownError(error)) closePreparedDuskPopup();
       throw error;
     }
     const current = getDuskWallet();

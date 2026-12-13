@@ -397,6 +397,20 @@ test("a proof or claim you rejected in your wallet is no failure: it says so, an
   );
   assert.equal(heldUnknown.action.failure, OUTCOME_UNKNOWN_ERROR);
   assert.doesNotMatch(heldUnknown.action.failure, /wasn't sent/iu);
+
+  // Outcome uncertainty ALWAYS beats 4001/user_rejected (including wrapped causes) so Bridge never claims "Nothing was sent."
+  for (const uncertainWith4001 of [
+    new DuskError("outcome_unknown", "Broadcast status unknown", {
+      code: 4900,
+      submission: "unknown",
+      data: { reason: "outcome_unknown", sent: "unknown", hash: DUSK_HASH },
+      cause: { code: 4001, message: "User rejected" },
+    }),
+    { code: 4001, message: "User rejected", data: { sent: "unknown", hash: DUSK_HASH } },
+  ]) {
+    assert.equal(actionErrorOf(uncertainWith4001), OUTCOME_UNKNOWN_ERROR);
+    assert.equal(friendlyWalletError(uncertainWith4001, "dusk"), OUTCOME_UNKNOWN_ERROR);
+  }
 });
 
 test("a finished transfer out lists what arrived, as the receipt says it, not what was sent", () => {

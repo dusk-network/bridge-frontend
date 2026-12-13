@@ -341,7 +341,7 @@ test("Dusk Web Wallet opens alone or by choice and yields to a returning extensi
   assert.equal(webOnly.state.providers.length, 1);
   assert.equal(webOnly.isWebPopup, true);
   assert.deepEqual(webOnly.choices, []);
-  assert.equal(prepareDuskGesture({ expected: { account: ALICE, chainId: "dusk:2" }, keepOpenForFlow: true }), true);
+  assert.equal(prepareDuskGesture({ keepOpenForFlow: true }), true);
   assert.deepEqual(opened, [connectUrl]);
   webOnly.wallet.destroy();
 
@@ -407,4 +407,34 @@ test("omitting the optional account still pins both resolved account and chainId
     { code: "DUSK_ACCOUNT_CHANGED" },
   );
   assert.equal(closed, 1);
+
+  // Through a real DuskWallet, wrapped 4100 around sent:"unknown" classifies as outcome_unknown and NEVER auto-retries!
+  const HASH = "de".repeat(32);
+  let sendAttempts = 0;
+  let connectAttempts = 0;
+  openPage();
+  const prov = installWallet({
+    during: (method) => {
+      if (method === "dusk_requestProfiles") connectAttempts++;
+      if (method === "dusk_sendTransaction") {
+        sendAttempts++;
+        throw {
+          code: 4100,
+          message: "Unauthorized",
+          data: { detail: "wrapper" },
+          cause: { code: -32603, data: { sent: "unknown", hash: HASH } },
+        };
+      }
+    },
+  });
+  prov.authorized = true;
+  useDuskWallet(null);
+  const conn = await createDuskConnection({ connectUrl: "" });
+  await assert.rejects(
+    () => sendDuskTransfer({ amountLux: 5n, memo: "m", to: BOB }, { account: ALICE, chainId: "dusk:2" }),
+    (err) => err?.reason === "outcome_unknown" && err?.submission === "unknown" && err?.data?.hash === HASH,
+  );
+  assert.equal(sendAttempts, 1);
+  assert.equal(connectAttempts, 0);
+  conn.wallet.destroy();
 });

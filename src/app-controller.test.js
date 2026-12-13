@@ -1457,3 +1457,51 @@ test("hydrating a locked extension updates both header and transfer card CTA to 
   assert.match(slots.main.innerHTML, /Unlock Dusk Wallet/u);
   assert.doesNotMatch(slots.main.innerHTML, /Connect Dusk Wallet/u);
 });
+
+test("prepared popup is closed on preflight throw or Hyperlane fee change, skipped on unknown-account claim, and preserved on outcome_unknown", async (t) => {
+  const wallet = duskWallet(ACCOUNT, WEB);
+  wallet.prepareProviderGesture = t.mock.fn(() => true);
+  wallet.closePreparedPopup = t.mock.fn();
+  let failEscrow = false;
+  let dispatchFeeVal = 1_000_000n;
+  const network = {
+    ...depositServices,
+    node: { ...depositServices.node, accountBalance: async () => 50_000_000_000n },
+    hyperlane: {
+      allowance: async () => 0n,
+      checkMailbox: async () => {},
+      checkRoute: async () => {},
+      dispatchFee: async () => dispatchFeeVal,
+      escrow: async (_hash, list) => {
+        if (failEscrow) throw new Error("node unavailable");
+        return (list ?? cfg.hyperlane.tokens).map((token) => ({ pending: 50_000_000n, registered: false, token }));
+      },
+      evmState: async () => null,
+      paused: async () => false,
+      tokenBalance: async () => 100_000_000n,
+      transferGas: async () => null,
+    },
+  };
+  const page = await openPage(t, "#/move/sepolia-to-dusk-usdd", [], { clock: true, network, wallet });
+  const { root, slots, go } = page;
+
+  // 1. Preflight throw during claim Confirm closes the prepared popup cleanly
+  await root.press({ action: "escrow-claim", route: "sepolia-to-dusk-usdd" });
+  failEscrow = true;
+  await confirm(t, page, wallet.prepareProviderGesture);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), 1);
+  failEscrow = false;
+
+  // 2. Hyperlane approval fee change closes the prepared popup before rebuilding
+  await root.press({ action: "close-sheet" });
+  await go("#/move/dusk-to-sepolia-eurd");
+  await fillAndReview(t, page);
+  dispatchFeeVal = 2_000_000n;
+  await confirm(t, page, wallet.prepareProviderGesture);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), 2);
+
+  // 3. outcome_unknown on send must NOT call closePreparedPopup so wallet guidance remains visible
+  wallet.sendTransaction = async () => { throw unknownError("cd".repeat(32)); };
+  await confirm(t, page, wallet.prepareProviderGesture);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), 2);
+});

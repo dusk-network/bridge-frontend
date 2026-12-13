@@ -100,12 +100,12 @@ export const walletCancelled = (error) =>
 
 /** What a proof or claim that wasn't sent keeps on its transfer: that you cancelled it, or why it failed. */
 export const actionErrorOf = (error) =>
-  isPopupBlockedCancelledError(error)
-    ? POPUP_BLOCKED_CANCELLED
-    : walletCancelled(error)
-      ? WALLET_CANCELLED
-      : isOutcomeUnknownError(error)
-        ? OUTCOME_UNKNOWN_ERROR
+  isOutcomeUnknownError(error)
+    ? OUTCOME_UNKNOWN_ERROR
+    : isPopupBlockedCancelledError(error)
+      ? POPUP_BLOCKED_CANCELLED
+      : walletCancelled(error)
+        ? WALLET_CANCELLED
         : error?.message ?? String(error);
 
 /**
@@ -124,9 +124,9 @@ export function duskWalletChanged(error) {
 export function friendlyWalletError(error, wallet = "dusk") {
   const codes = [error?.code, error?.cause?.code, error?.cause?.cause?.code];
   const name = wallet === "evm" ? "EVM wallet" : "Dusk wallet";
+  if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
   if (wallet === "dusk" && isPopupBlockedCancelledError(error)) return POPUP_BLOCKED_CANCELLED;
   if (walletCancelled(error)) return WALLET_CANCELLED;
-  if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
   if (wallet === "dusk" && (isDuskError(error, "popup_blocked") || error?.data?.reason === "popup_blocked")) return POPUP_BLOCKED_ERROR;
   const changed = wallet === "dusk" ? duskWalletChanged(error) : "";
   if (changed) return `${changed}. Try again.`;

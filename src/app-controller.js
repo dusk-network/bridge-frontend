@@ -2027,6 +2027,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         if (again.changed) {
           // Shown again, at what's asked now: nothing goes until that's confirmed.
           const moved = again.request.fee !== review.request.fee ? feeChanged(formatDusk(again.request.fee)) : "The approval changed since the review. Check it again.";
+          closePreparedDuskPopup();
           rebuilding(review);
           review.busy = false;
           review.error = moved;
@@ -2072,6 +2073,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       });
     } catch (error) {
       if (error?.code !== "FEE_CHANGED") throw error;
+      closePreparedDuskPopup();
       rebuilding(review);
       review.busy = false;
       review.error = error.message;
@@ -2109,7 +2111,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (!route || route.mode !== "hyperlane") return;
     // Dusk Wallet signs it: first the wallet, where there's one to choose, or none connected.
     if (state.dusk?.choices.length || !duskAccount()) return connectDusk(target, from);
-    if (duskChainId() !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: true });
     const token = route.hyperlane;
     // The account it's held for: the transfer's, known here or by its hash, or else the card's.
     const account = entry ? entry.destination || (entry.recipientHash === duskRecipientHash(duskAccount()) ? duskAccount() : "") : target.dataset.account || duskAccount();
@@ -2122,6 +2123,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       announce("Claim sent, waiting for Dusk.");
       return;
     }
+    if (duskChainId() !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: true });
     const gasPrice = duskGasPrice();
     const amountOf = (pending) => (pending === null ? "" : formatUnitsGrouped(pending, route.amountDecimals));
     // What moves and whom it pays, in full; for another account, that you pay only the network fee.
@@ -2339,6 +2341,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         sender: duskAccount(),
       });
     } catch (error) {
+      if (!isOutcomeUnknownError(error)) closePreparedDuskPopup();
       if (reviews.current === review) {
         const existingEntry = review.entryId;
         if (isOutcomeUnknownError(error)) {

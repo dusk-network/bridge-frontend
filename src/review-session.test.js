@@ -131,6 +131,22 @@ test("a send Dusk Connect refused because Dusk Wallet changed network or account
   assert.deepEqual([unknown.busy, unknown.stale, unknown.error], [false, true, OUTCOME_UNKNOWN_ERROR]);
   assert.deepEqual(unknownSaid, [OUTCOME_UNKNOWN_ERROR]);
   assert.doesNotMatch(unknown.error, NOT_SENT);
+
+  // Uncertainty with a conflicting 4001 code or cause MUST show OUTCOME_UNKNOWN_ERROR on step 1 AND step 2 (never "Cancelled").
+  for (const current of [0, 1]) {
+    for (const err of [
+      new DuskError("outcome_unknown", "Uncertain", {
+        code: 4900,
+        submission: "unknown",
+        data: { reason: "outcome_unknown", sent: "unknown" },
+        cause: { code: 4001, message: "User rejected" },
+      }),
+      { code: 4001, message: "User rejected", data: { sent: "unknown" } },
+    ]) {
+      const rev = notSent({ busy: true, current }, err, { announce: () => {} });
+      assert.deepEqual([rev.busy, rev.stale, rev.error], [false, true, OUTCOME_UNKNOWN_ERROR]);
+    }
+  }
 });
 
 test("Confirm takes no click in the moment a review comes up, nor its next step, and takes one half a second on", () => {
