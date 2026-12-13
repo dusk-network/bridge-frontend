@@ -4,6 +4,7 @@
 // and how long the route takes on this network; no balances, no network
 // requests.
 
+import { isDuskError } from "@dusk/connect";
 import { claimText, evmAddressOf } from "@dusk-network/networks/duskevm";
 import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/networks/format";
 
@@ -126,7 +127,7 @@ export function friendlyWalletError(error, wallet = "dusk") {
   if (wallet === "dusk" && isPopupBlockedCancelledError(error)) return POPUP_BLOCKED_CANCELLED;
   if (walletCancelled(error)) return WALLET_CANCELLED;
   if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
-  if (wallet === "dusk" && error?.data?.reason === "popup_blocked") return POPUP_BLOCKED_ERROR;
+  if (wallet === "dusk" && (isDuskError(error, "popup_blocked") || error?.data?.reason === "popup_blocked")) return POPUP_BLOCKED_ERROR;
   const changed = wallet === "dusk" ? duskWalletChanged(error) : "";
   if (changed) return `${changed}. Try again.`;
   if (codes.includes(4100) || /wallet (?:is )?locked/iu.test(error?.message ?? ""))

@@ -373,10 +373,14 @@ test("Dusk Web Wallet opens alone or by choice and yields to a returning extensi
   returning.wallet.destroy();
 });
 
-test("omitting the optional account still pins both resolved account and chainId before the first popup send", async () => {
+test("omitting the optional account still pins both resolved account and chainId on send and closes idle popup on account change", async () => {
   const prepared = [];
   const sent = [];
+  let closed = 0;
   useDuskWallet({
+    closePreparedPopup: () => {
+      closed++;
+    },
     ensureChain: async () => {},
     prepareProviderGesture: (_, options) => {
       prepared.push(options);
@@ -393,6 +397,14 @@ test("omitting the optional account still pins both resolved account and chainId
   const expected = { account: ALICE, chainId: "dusk:2" };
   assert.deepEqual(sent, [{
     expected,
-    prepared: [{ keepOpenForFlow: true }, { expected, keepOpenForFlow: true }],
+    prepared: [{ keepOpenForFlow: true }],
   }]);
+  assert.equal(closed, 0);
+
+  // Account mismatch closes the prepared popup before throwing DUSK_ACCOUNT_CHANGED
+  await assert.rejects(
+    () => sendDuskTransfer({ amountLux: 5n, memo: "m", to: BOB }, { account: BOB, chainId: "dusk:2" }),
+    { code: "DUSK_ACCOUNT_CHANGED" },
+  );
+  assert.equal(closed, 1);
 });

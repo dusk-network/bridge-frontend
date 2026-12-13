@@ -1181,8 +1181,7 @@ async function confirm(t, { root, slots }, gesture) {
   const previous = gesture?.mock.callCount();
   const press = root.press({ action: "confirm" });
   if (gesture) {
-    const expected = { account: ACCOUNT, chainId: cfg.dusk.chainId };
-    assert.deepEqual(gesture.mock.calls[previous]?.arguments, [undefined, { expected, keepOpenForFlow: true }]);
+    assert.deepEqual(gesture.mock.calls[previous]?.arguments, [undefined, { keepOpenForFlow: true }]);
   }
   await press;
 }
@@ -1337,7 +1336,7 @@ test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane 
   await checkNoTransfer();
 });
 
-test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture synchronously by providerId, clears refusal on retry, and Switch profile keeps the chosen wallet", async (t) => {
+test("choosing Dusk Web Wallet from the multi-wallet sheet connects synchronously by providerId, clears refusal on retry, and Switch profile keeps the chosen wallet", async (t) => {
   const order = [];
   const { wallet, switchTo } = duskSender(null);
   wallet.provider = null;
@@ -1376,7 +1375,7 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
 
   async function pickWeb() {
     const pick = root.press({ action: "choose-dusk", wallet: "web-1" });
-    assert.deepEqual(order[0], ["prepare", "web-1", false]);
+    assert.deepEqual(order[0], ["connect", "web-1"]);
     await pick;
   }
   await pickWeb();
@@ -1384,15 +1383,12 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
   assert.equal(afterCancel, "Cancelled in your wallet");
   assert.doesNotMatch(afterCancel, /Nothing was sent/u);
 
-  // Second pick succeeds: gesture prepared synchronously again, and the card's refusal message clears immediately on render.
+  // Second pick succeeds: connects directly in the click gesture without duplicate prepare, and clears the refusal message.
   order.length = 0;
   await root.press({ action: "connect-dusk" });
   assert.equal(slots.sheet.open, true);
   await pickWeb();
-  assert.deepEqual(order, [
-    ["prepare", "web-1", false],
-    ["connect", "web-1"],
-  ]);
+  assert.deepEqual(order, [["connect", "web-1"]]);
   assert.doesNotMatch(message(), /Cancelled in your wallet/u);
 
   // Unchanged Dusk refresh while Dusk is already connected must NOT clear an EVM refusal message on the card.
@@ -1409,9 +1405,7 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
   await root.press({ action: "dusk-other-profile" });
   assert.equal(slots.sheet.open, false);
   assert.deepEqual(order, [
-    ["prepare", null, false],
     ["disconnect", "web-1"],
-    ["prepare", "web-1", false],
     ["connect", "web-1"],
   ]);
 });

@@ -22,7 +22,7 @@ import { createDiscoveryRuns } from "./discovery-runs.js";
 import { depositRequest } from "./dusk-deposit.js";
 import { confirmedOnDusk } from "./dusk-node.js";
 import { createDuskAdded, createDuskOffer } from "./dusk-offer.js";
-import { createDuskConnection, disconnectDusk, ensureDuskConnected, isOutcomeUnknownError, isPopupBlockedCancelledError, prepareDuskGesture, sendDuskContractCall, sendDuskTransfer } from "./dusk-wallet.js";
+import { closePreparedDuskPopup, createDuskConnection, disconnectDusk, ensureDuskConnected, isOutcomeUnknownError, isPopupBlockedCancelledError, prepareDuskGesture, sendDuskContractCall, sendDuskTransfer } from "./dusk-wallet.js";
 import { duskEvmNetwork, submitDuskEvmWithdrawal } from "./duskevm-withdrawal.js";
 import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvmState, initializeEvmWallet, subscribeEvmWallet } from "./evm-wallet.js";
 import { fitAmounts } from "./fit.js";
@@ -1288,7 +1288,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   function closeSheet() {
     if (state.sheet === "popup-blocked" && state.popupBlocked) {
-      state.popupBlocked.finish(null);
+      state.popupBlocked.cancel();
       return;
     }
     if (reviews.current?.busy) return;
@@ -1302,35 +1302,35 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
    * Preserves any in-flight review sheet underneath.
    */
   function requestPopupFromGesture(ctx) {
-    if (ctx?.signal?.aborted) return Promise.resolve(null);
-    return new Promise((resolve) => {
-      const prevSheet = state.sheet === "popup-blocked" ? state.popupBlocked?.prevSheet ?? null : state.sheet;
-      const subtitle = state.popupBlockedSubtitle || undefined;
-      state.popupBlockedSubtitle = "";
-      let settled = false;
-      const finish = (win) => {
-        if (settled) return;
-        settled = true;
-        ctx.signal?.removeEventListener?.("abort", onAbort);
-        if (state.popupBlocked?.finish === finish) state.popupBlocked = null;
-        if (prevSheet === "review" && reviews.current) {
-          state.sheet = "review";
-          renderSheet();
-          const first = dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
-          if (first) {
-            first.setAttribute("tabindex", "-1");
-            first.focus();
-          }
-        } else if (state.sheet === "popup-blocked") {
-          dismissDialog();
+    if (ctx?.signal?.aborted) return;
+    const prevSheet = state.sheet === "popup-blocked" ? state.popupBlocked?.prevSheet ?? null : state.sheet;
+    const subtitle = state.popupBlockedSubtitle || undefined;
+    state.popupBlockedSubtitle = "";
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      ctx.signal?.removeEventListener?.("abort", cleanup);
+      if (state.popupBlocked?.cleanup === cleanup) state.popupBlocked = null;
+      if (prevSheet === "review" && reviews.current) {
+        state.sheet = "review";
+        renderSheet();
+        const first = dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
+        if (first) {
+          first.setAttribute("tabindex", "-1");
+          first.focus();
         }
-        resolve(win);
-      };
-      const onAbort = () => finish(null);
-      ctx.signal?.addEventListener?.("abort", onAbort, { once: true });
-      state.popupBlocked = { ctx, error: "", finish, prevSheet, subtitle };
-      openSheet("popup-blocked");
-    });
+      } else if (state.sheet === "popup-blocked") {
+        dismissDialog();
+      }
+    };
+    const cancel = () => {
+      ctx.cancel();
+      cleanup();
+    };
+    ctx.signal?.addEventListener?.("abort", cleanup, { once: true });
+    state.popupBlocked = { cancel, cleanup, ctx, error: "", prevSheet, subtitle };
+    openSheet("popup-blocked");
   }
 
   function renderSheet() {
@@ -2192,10 +2192,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const approving = review.steps[review.current]?.kind === "approve";
     // Preserve activation before preflight awaits. An approval already sent only waits for confirmation.
     if (review.signer?.wallet === "dusk" && !(approving && review.approvalHash)) {
-      prepareDuskGesture({
-        expected: { account: review.signer.account, chainId: cfg.dusk.chainId },
-        keepOpenForFlow: true,
-      });
+      prepareDuskGesture({ keepOpenForFlow: true });
     }
     review.busy = true;
     review.error = "";
@@ -2233,6 +2230,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           };
           review.busy = false;
           review.error = `The bridge now holds ${formatToken(again.request.pending, route.token)} for this account`;
+          closePreparedDuskPopup();
           announce(review.error);
           renderSheet();
           reviews.stepShown();
@@ -2442,7 +2440,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         openSheet("wallets", opener);
         return;
       }
-      prepareDuskGesture({ providerId });
       await state.dusk.connect(providerId);
       forgetConnectRefusal();
       if (duskAccount()) {
@@ -2598,7 +2595,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   function navigate() {
     const next = parseLocation(globalThis.location?.hash);
-    if (state.popupBlocked) state.popupBlocked.finish(null);
+    if (state.popupBlocked) state.popupBlocked.cancel();
     if (state.sheet === "review") closeSheet();
     state.page = next;
     // What the last page said didn't go stays with it.
@@ -2817,7 +2814,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       "dusk-disconnect": async () => {
         closeSheet();
         const from = newAttempt();
-        prepareDuskGesture();
         const failed = await disconnectDusk(state.dusk, { cancelled: POPUP_BLOCKED_CANCELLED });
         if (failed) return showError(failed, from);
         announce("Dusk Wallet is disconnected.");
@@ -2829,7 +2825,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         // The wallet asks which profile again once this page let go of this one, and only then.
         const providerId = state.dusk?.state?.selectedProvider?.uuid ?? "";
         const webPopup = Boolean(state.dusk?.isWebPopup);
-        prepareDuskGesture();
         const failed = await disconnectDusk(state.dusk, { cancelled: POPUP_BLOCKED_CANCELLED });
         if (failed) return showError(failed, from);
         if (webPopup) state.popupBlockedSubtitle = "Dusk Wallet disconnected. Press below to choose another profile.";
@@ -2845,13 +2840,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         const blocked = state.popupBlocked;
         if (!blocked) return;
         // Synchronous inside the click handler to preserve transient user activation on Safari/iOS.
-        const win = blocked.ctx.open();
-        if (win) return blocked.finish(win);
+        if (blocked.ctx.retry()) return;
         blocked.error =
           "Your browser still blocked the Dusk Wallet window. Allow popups for this site, or open this page in Safari or Chrome.";
         renderSheet();
       },
-      "popup-blocked-cancel": () => state.popupBlocked?.finish(null),
+      "popup-blocked-cancel": () => state.popupBlocked?.cancel(),
       "connect-dusk": () => connectDusk(target),
       "connect-evm": connectEvm,
       "discover-more": () => discover({ more: true }),
@@ -2996,7 +2990,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   globalThis.addEventListener?.("hashchange", navigate);
   // A phone's Back from a review: its step in the history is gone, so it closes.
   globalThis.addEventListener?.("popstate", () => {
-    if (state.popupBlocked) state.popupBlocked.finish(null);
+    if (state.popupBlocked) state.popupBlocked.cancel();
     if (state.sheet === "review" && !globalThis.history?.state?.reviewSheet) closeSheet();
   });
 
