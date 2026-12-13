@@ -125,21 +125,37 @@ test("Dusk Wallet gets the request the review showed, with its deposit, and show
   const sent = [];
   useDuskWallet({
     async connect() {},
+    async ensureChain() {
+      return { chainId: "dusk:2" };
+    },
     async refresh() {},
-    async sendContractCall(params) {
+    async sendTransaction(params) {
       sent.push(params);
       return { hash: "c".repeat(64) };
     },
-    state: { authorized: true, chainId: "dusk:2", selectedProfile: { account: SENDER } },
-    async switchChain() {},
+    state: {
+      providers: [{ name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" }],
+      selectedProvider: { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
+      preferredProviderMissing: false,
+      ready: true,
+      capabilities: null,
+      session: {
+        status: "connected",
+        profile: { account: SENDER, profileId: "p0" },
+        profiles: [{ account: SENDER, profileId: "p0" }],
+        network: { chainId: "dusk:2" },
+      },
+    },
   });
   const request = await transfer(T.DUSK, {}, { amount: DUSK });
   await sendDuskContractCall(request, { account: SENDER });
   assert.deepEqual(sent, [
     {
+      kind: "contract_call",
       contractId: `0x${T.DUSK.dusk.route}`,
       deposit: (DUSK + FEE).toString(),
       display: { label: "Bridge 1 DUSK to Sepolia", recipient: EVM },
+      expected: { account: SENDER, chainId: "dusk:1" },
       fnArgs: `0x${toHex(request.fnArgs)}`,
       fnName: "transfer_remote",
       gas: { limit: "5000000", price: "1" },

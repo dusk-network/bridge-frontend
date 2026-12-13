@@ -1,8 +1,7 @@
 import {
-  DuskWalletOutcomeUnknownError,
-  DuskWalletRequestTimeoutError,
   createDuskWallet,
   createWebPopupProviderDetail,
+  isDuskError,
   isWebPopupProvider,
 } from "@dusk/connect";
 
@@ -32,39 +31,24 @@ function webWalletProvider({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) 
 export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
   // Dusk Connect remembers the wallet last used in Web Storage, and can't
   // start where the browser denies it: there, it isn't asked to.
-  // Standalone Dusk Web Wallet is registered as a first-class provider alongside
-  // any installed browser extensions so returning authorized extensions reconnect
-  // silently while new/disconnected users can pick either wallet.
   if (!wallet) {
     const webWallet = webWalletProvider({ allowLocalHttp, connectUrl, onPopupBlocked });
     wallet = createDuskWallet({
-      ...(webStorageAllowed() ? {} : { rememberLastUsedProvider: false }),
+      ...(webStorageAllowed() ? {} : { storageKey: null }),
       ...(webWallet ? { providers: [webWallet] } : {}),
     });
   }
-  // A wallet slow to answer as the page opens is still installed: the page
-  // goes on, and asks it again when the page gets focus.
-  await wallet.ready().catch((error) => {
-    if (!(error instanceof DuskWalletRequestTimeoutError)) throw error;
-  });
+  await Promise.resolve();
   return {
-    /**
-     * The wallets to choose from where Dusk Connect leaves the choice to you
-     * (several are installed, or the one chosen before isn't), and, with
-     * several installed, until the one in use lets this page in: a choice
-     * cancelled or unanswered in the wallet, on this visit or an earlier
-     * one, can be made again. A wallet the page connected keeps its place,
-     * locked too. Empty otherwise.
-     */
     get choices() {
-      const installed = wallet.providers;
-      const open = !wallet.provider || (installed.length > 1 && !wallet.state.authorized);
+      const installed = wallet.state.providers;
+      const open = !wallet.provider || (installed.length > 1 && wallet.state.session.status === "disconnected");
       return open
         ? installed.map(({ name, rdns, transport, uuid }) => ({
             id: uuid,
             name,
             rdns,
-            transport: transport ?? "extension",
+            transport,
           }))
         : [];
     },
@@ -73,8 +57,7 @@ export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopup
     },
     /** Connects, with the wallet chosen (`id`) where there was a choice. */
     async connect(id) {
-      if (id) await wallet.selectProvider(id);
-      return wallet.connect({ reason: "bridge_recipient" });
+      return wallet.connect(id ? { providerId: id } : {});
     },
     disconnect: () => wallet.disconnect(),
     get isWebPopup() {
@@ -92,8 +75,8 @@ export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopup
 /**
  * Prepares a gesture-gated provider (such as Dusk Web Wallet or a future mobile
  * wallet transport) synchronously inside a user click/tap handler before
- * `selectProvider` / async pre-flight awaits or multi-step flows, preserving
- * transient activation on Safari/iOS. No-ops for browser extensions.
+ * async pre-flight awaits or multi-step flows, preserving transient activation
+ * on Safari/iOS. No-ops for browser extensions.
  */
 export function prepareDuskGesture({ expected, keepOpenForFlow = false, providerId } = {}) {
   if (!wallet) return false;
@@ -148,28 +131,27 @@ export function useDuskWallet(next) {
  * Never safe to auto-retry: the transaction may have been broadcast.
  */
 export function isOutcomeUnknownError(error) {
-  const codes = [error?.code, error?.cause?.code, error?.cause?.cause?.code];
-  const reasons = [error?.data?.reason, error?.cause?.data?.reason, error?.cause?.cause?.data?.reason];
   return (
-    error instanceof DuskWalletOutcomeUnknownError ||
-    error?.name === "DuskWalletOutcomeUnknownError" ||
-    (codes.includes(4900) && reasons.includes("outcome_unknown"))
+    isDuskError(error, "outcome_unknown") ||
+    (error?.code === 4900 && error?.data?.reason === "outcome_unknown")
   );
 }
 
 export function isRecoverableDuskSessionError(error) {
-  return !isOutcomeUnknownError(error) && error?.code === 4100;
+  return !isOutcomeUnknownError(error) && (isDuskError(error, "unauthorized") || error?.code === 4100);
 }
 
 export async function ensureDuskConnected(chainId = config.dusk.chainId) {
   const current = getDuskWallet();
   await current.refresh().catch(() => {});
-  if (!current.state.authorized || !current.state.selectedProfile)
-    await current.connect({ reason: "bridge_recipient" });
-  if (current.state.chainId !== chainId) await current.switchChain({ chainId });
-  const profile = current.state.selectedProfile;
-  if (!profile?.account) throw new Error("Select a Dusk wallet profile first.");
-  return profile;
+  if (current.state.session.status !== "connected") {
+    await current.connect();
+  }
+  await current.ensureChain({ chainId });
+  if (current.state.session.status !== "connected") {
+    throw new Error("Select a Dusk wallet profile first.");
+  }
+  return current.state.session.profile;
 }
 
 /** Why a request isn't sent again after a reconnect: it was reviewed for another account. */
@@ -199,18 +181,19 @@ async function withDuskSession(operation, reviewed, beforeSend = () => {}, chain
   const moved = () => Object.assign(new Error(DUSK_ACCOUNT_CHANGED), { code: "DUSK_ACCOUNT_CHANGED" });
   if (account !== expected) throw moved();
   if (!reviewed) pinExpected(expected);
+  const expectedContext = { account: expected, ...(chainId ? { chainId } : {}) };
   try {
     beforeSend({ account });
-    return await operation();
+    return await operation(expectedContext);
   } catch (error) {
     if (!isRecoverableDuskSessionError(error)) throw error;
     const current = getDuskWallet();
     await current.refresh().catch(() => {});
     pinExpected(expected);
-    await current.connect({ reason: "bridge_transaction" });
+    await current.connect();
     if ((await ensureDuskConnected(chainId)).account !== expected) throw moved();
     beforeSend({ account: expected });
-    return operation();
+    return operation(expectedContext);
   }
 }
 
@@ -227,7 +210,7 @@ export function buildTransferRequest({ amountLux, gas, memo, to }) {
 
 export async function sendDuskTransfer(request, { account, beforeSend, chainId } = {}) {
   return withDuskSession(
-    () => getDuskWallet().sendTransfer(buildTransferRequest(request)),
+    (expected) => getDuskWallet().sendTransaction({ kind: "transfer", ...buildTransferRequest(request), expected }),
     account,
     beforeSend,
     chainId,
@@ -257,7 +240,7 @@ export function buildContractCallRequest({
 
 export async function sendDuskContractCall(request, { account, beforeSend, chainId } = {}) {
   return withDuskSession(
-    () => getDuskWallet().sendContractCall(buildContractCallRequest(request)),
+    (expected) => getDuskWallet().sendTransaction({ kind: "contract_call", ...buildContractCallRequest(request), expected }),
     account,
     beforeSend,
     chainId,

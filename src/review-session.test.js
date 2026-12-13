@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DuskSdkError, DuskWalletOutcomeUnknownError } from "@dusk/connect";
+import { DuskError } from "@dusk/connect";
 
 import { rebuilding } from "./hyperlane-review.js";
 import { SIGNER_MOVED, createReviewSession, notSent, sameSigner, sentActionPatch } from "./review-session.js";
@@ -98,7 +98,7 @@ test("a request that wasn't sent says why on the review and in the page's live r
 
 test("a send Dusk Connect refused because Dusk Wallet changed network or account leaves the review stale, in plain words", () => {
   // As Dusk Connect refuses: nothing went to the wallet.
-  const refused = (reason) => new DuskSdkError("Wallet changed before sending", { data: { reason } });
+  const refused = (reason) => new DuskError(reason, "Wallet changed before sending", { data: { reason } });
   const said = [];
   const network = notSent({ busy: true }, refused("network_changed"), { announce: (text) => said.push(text) });
   const session = notSent({ busy: true }, refused("session_changed"), { announce: (text) => said.push(text) });
@@ -118,14 +118,14 @@ test("a send Dusk Connect refused because Dusk Wallet changed network or account
   for (const words of [network.error, session.error, friendlyWalletError(refused("session_changed"))]) assert.ok(words && words !== "Wallet changed before sending", words);
   assert.notEqual(network.error, session.error);
   // Any other refusal leaves the review as it was.
-  assert.equal(notSent({ busy: true }, new DuskSdkError("Wallet network changed", { data: { reason: "other" } }), { announce: () => {} }).stale, undefined);
+  assert.equal(notSent({ busy: true }, new DuskError("internal", "Wallet network changed", { data: { reason: "other" } }), { announce: () => {} }).stale, undefined);
 
   // Post-dispatch popup disconnect (outcome_unknown) marks the review stale so Confirm can't be blindly re-clicked,
   // and never claims "nothing was sent".
   const unknownSaid = [];
   const unknown = notSent(
     { busy: true },
-    new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-9" } }),
+    new DuskError("outcome_unknown", "Lost connection", { code: 4900, data: { reason: "outcome_unknown", method: "dusk_sendTransaction", requestId: "req-9" } }),
     { announce: (text) => unknownSaid.push(text) },
   );
   assert.deepEqual([unknown.busy, unknown.stale, unknown.error], [false, true, OUTCOME_UNKNOWN_ERROR]);

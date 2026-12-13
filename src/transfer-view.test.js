@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
+import { DuskError } from "@dusk/connect";
 
 import { WITHDRAWAL_GAS_REFUSAL } from "./gas.js";
 import {
@@ -259,7 +259,7 @@ test("wallet errors say what happened, naming the wallet", () => {
   // Locked and disconnected are told apart.
   assert.notEqual(friendlyWalletError({ code: 4100 }, "evm"), friendlyWalletError({ code: 4900 }, "evm"));
   // Post-dispatch send popup loss warns to check wallet activity/explorer instead of generic reconnect/retry.
-  const unknown = new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-7" } });
+  const unknown = new DuskError("outcome_unknown", "Lost connection", { code: 4900, data: { reason: "outcome_unknown", method: "dusk_sendTransaction", requestId: "req-7" } });
   assert.equal(friendlyWalletError(unknown, "dusk"), OUTCOME_UNKNOWN_ERROR);
   assert.equal(friendlyWalletError({ code: 4900, data: { reason: "outcome_unknown" } }, "dusk"), OUTCOME_UNKNOWN_ERROR);
   assert.equal(actionErrorOf(unknown), OUTCOME_UNKNOWN_ERROR);
@@ -273,6 +273,8 @@ test("wallet errors say what happened, naming the wallet", () => {
   assert.doesNotMatch(POPUP_BLOCKED_CANCELLED, /in your wallet/iu);
   // A plain 4900 disconnect (before dispatch) still prompts to reconnect.
   assert.match(friendlyWalletError({ code: 4900, data: { reason: "popup_closed" } }, "dusk"), /Reconnect it and try again/u);
+  // Context mismatch mentions both network and account changes.
+  assert.equal(friendlyWalletError(new DuskError("context_changed", "Context changed", { code: 4900 }), "dusk"), "Dusk Wallet switched network or account. Try again.");
 });
 
 test("a rejected proof isn't shown as proven, and promises no claim", () => {

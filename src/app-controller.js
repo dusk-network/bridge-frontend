@@ -143,7 +143,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   const state = {
     activity: readActivity(),
     dusk: null,
-    duskState: { installed: false, selectedProfile: null },
+    duskState: { providers: [], selectedProvider: null, preferredProviderMissing: false, session: { status: "disconnected" }, ready: false, capabilities: null },
     evmState: getEvmState(),
     form: null,
     lookup: { busy: false, error: "", query: "" },
@@ -160,10 +160,13 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     watching: readWatched(cfg.profile),
   };
   const duskState = () => state.dusk?.state ?? state.duskState;
+  const duskProfile = (st = duskState()) => (st?.session?.status === "connected" ? st.session.profile : null);
+  const duskChainId = (st = duskState()) =>
+    st?.session?.status === "disconnected" ? null : st?.session?.network?.chainId ?? null;
   let duskInitDone = false;
   let duskInitPromise = null;
-  const duskAvailable = () => duskState().installed || Boolean(!duskInitDone && cfg.dusk.webWalletConnectUrl);
-  const duskAccount = () => duskState().selectedProfile?.account ?? "";
+  const duskAvailable = () => (duskState().providers?.length ?? 0) > 0 || Boolean(!duskInitDone && cfg.dusk.webWalletConnectUrl);
+  const duskAccount = () => duskProfile()?.account ?? "";
   // The Dusk account My transfers lists: the connected one, or else the followed one.
   const listedDusk = () => duskAccount() || state.watching?.account || "";
   // The profile's .dusk name: the one Dusk Wallet sends once it checked the
@@ -172,9 +175,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   // through this page's node.
   const namesFound = new Map();
   const namesAsked = new Set();
-  const duskName = () => duskState().selectedProfile?.name || namesFound.get(duskAccount()) || "";
+  const duskName = () => duskProfile()?.name || namesFound.get(duskAccount()) || "";
   function lookUpName(account) {
-    if (!account || namesFound.has(account) || namesAsked.has(account) || duskState().selectedProfile?.name || !services.names) return;
+    if (!account || namesFound.has(account) || namesAsked.has(account) || duskProfile()?.name || !services.names) return;
     // Asked once at a time; a failed lookup is asked again on the next change.
     namesAsked.add(account);
     services.names
@@ -285,7 +288,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const current = duskState();
     if (!duskAvailable()) return { getUrl: DUSK_WALLET_URL, state: "missing" };
     if (duskAccount()) return { account: duskAccount(), name: duskName(), state: "connected" };
-    return { state: current.authorized ? "locked" : "connect" };
+    return { state: current.session?.status === "locked" ? "locked" : "connect" };
   }
 
   const evmVm = () =>
@@ -695,7 +698,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const route = formRoute();
     const quote = quoteFor(route);
     const reads = formReads.reads;
-    const phoneOnly = isPhone() && !duskState().installed;
+    const phoneOnly = isPhone() && !duskAvailable();
     // ERC20 or BEP20 DUSK on Ethereum and BNB Smart Chain, DUSK on Dusk and DuskEVM.
     const { receive: receiveUnit, send: unit } = routeUnits(route);
     // What the source holds: the public balance on Dusk, the wallet's on an EVM chain; a Hyperlane route's token.
@@ -766,7 +769,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       destinationError: toVm.error,
       duskInstalled: duskAvailable(),
       // Connected before and locked since: it's unlocked, as the header says.
-      duskLocked: Boolean(duskState().authorized) && !duskAccount(),
+      duskLocked: duskState().session?.status === "locked",
       insufficient: Boolean(quote.insufficient),
       looking: toVm.looking,
       paused: notRunning(cfg),
@@ -1257,7 +1260,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           addsDusk: route.to.kind === "evm" && canAddDusk(cfg.evmNetworks[route.to.id]),
         },
       }),
-      canAct: duskState().installed,
+      canAct: duskAvailable(),
       notice: arrivals.state(),
       pageError: pageErrorText(),
       wide: wide(),
@@ -1791,7 +1794,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (state.dusk?.choices.length) return connectDusk(opener);
     // Preserve transient user activation on Safari/iOS only if ensureDuskConnected
     // actually needs an interactive connect or network switch popup.
-    if (!duskAccount() || duskState().chainId !== cfg.dusk.chainId) {
+    if (!duskAccount() || duskChainId() !== cfg.dusk.chainId) {
       prepareDuskGesture({ keepOpenForFlow: true });
     }
     const view = transferView(entry, { cfg, route, timing: timing() });
@@ -2179,7 +2182,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (!route || route.mode !== "hyperlane") return;
     // Dusk Wallet signs it: first the wallet, where there's one to choose, or none connected.
     if (state.dusk?.choices.length || !duskAccount()) return connectDusk(target, from);
-    if (duskState().chainId !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: true });
+    if (duskChainId() !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: true });
     const token = route.hyperlane;
     // The account it's held for: the transfer's, known here or by its hash, or else the card's.
     const account = entry ? entry.destination || (entry.recipientHash === duskRecipientHash(duskAccount()) ? duskAccount() : "") : target.dataset.account || duskAccount();
@@ -2915,7 +2918,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         closeSheet();
         const from = newAttempt();
         // The wallet asks which profile again once this page let go of this one, and only then.
-        const providerId = state.dusk?.state?.providerId ?? "";
+        const providerId = state.dusk?.state?.selectedProvider?.uuid ?? "";
         const webPopup = Boolean(state.dusk?.isWebPopup);
         prepareDuskGesture({ keepOpenForFlow: false });
         const failed = await disconnectDusk(state.dusk, { cancelled: POPUP_BLOCKED_CANCELLED });
@@ -3161,10 +3164,11 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         initializeEvmWallet().catch(() => getEvmState()),
       ]);
       dusk?.subscribe((next) => {
-        const previous = state.duskState.selectedProfile?.account ?? null;
-        const changed = next.selectedProfile?.account !== previous;
+        const previous = duskProfile(state.duskState)?.account ?? null;
+        const nextAccount = duskProfile(next)?.account ?? null;
+        const changed = nextAccount !== previous;
         // No profile before and none now is no change.
-        if ((next.selectedProfile?.account ?? null) !== previous) walletMoved();
+        if (nextAccount !== previous) walletMoved();
         state.duskState = next;
         if (changed && duskAccount()) forgetConnectRefusal();
         lookUpName(duskAccount());

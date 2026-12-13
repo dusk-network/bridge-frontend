@@ -116,8 +116,9 @@ export const actionErrorOf = (error) =>
  * network, locked or changed accounts while a request was under way, or "".
  */
 export function duskWalletChanged(error) {
-  const reason = error?.data?.reason;
+  const reason = error?.reason ?? error?.data?.reason;
   if (reason === "network_changed") return "Dusk Wallet switched network";
+  if (reason === "context_changed") return "Dusk Wallet switched network or account";
   if (reason === "session_changed") return "Dusk Wallet locked or changed accounts";
   return "";
 }

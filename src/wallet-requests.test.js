@@ -73,22 +73,29 @@ function fakeWallet() {
   const sent = [];
   return {
     async connect() {},
-    async refresh() {},
-    async sendContractCall(params) {
-      sent.push({ kind: "contract_call", params });
-      return { hash: "c".repeat(64) };
+    async ensureChain() {
+      return { chainId: "dusk:2" };
     },
-    async sendTransfer(params) {
-      sent.push({ kind: "transfer", params });
-      return { hash: "d".repeat(64) };
+    async refresh() {},
+    async sendTransaction(params) {
+      const { kind, ...rest } = params;
+      sent.push({ kind, params: rest });
+      return { hash: (kind === "contract_call" ? "c" : "d").repeat(64) };
     },
     sent,
     state: {
-      authorized: true,
-      chainId: "dusk:2",
-      selectedProfile: { account: "21n5ncyu" },
+      providers: [{ name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" }],
+      selectedProvider: { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
+      preferredProviderMissing: false,
+      ready: true,
+      capabilities: null,
+      session: {
+        status: "connected",
+        profile: { account: "21n5ncyu", profileId: "p0" },
+        profiles: [{ account: "21n5ncyu", profileId: "p0" }],
+        network: { chainId: "dusk:2" },
+      },
     },
-    async switchChain() {},
   };
 }
 
@@ -290,8 +297,8 @@ test("each send runs its last check after every wait on the way, right before th
       asked.push(`check ${account}`);
       throw stop;
     };
-    await assert.rejects(send(request, { account: wallet.state.selectedProfile.account, beforeSend: check }), stop, send.name);
-    assert.deepEqual([wallet.sent, asked], [[], ["refresh", `check ${wallet.state.selectedProfile.account}`]], send.name);
+    await assert.rejects(send(request, { account: wallet.state.session.profile.account, beforeSend: check }), stop, send.name);
+    assert.deepEqual([wallet.sent, asked], [[], ["refresh", `check ${wallet.state.session.profile.account}`]], send.name);
   }
 });
 

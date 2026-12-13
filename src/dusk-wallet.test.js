@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
+import { DuskError, isDuskError } from "@dusk/connect";
 
 import {
   DUSK_ACCOUNT_CHANGED,
@@ -45,7 +45,7 @@ test("a transfer is public and carries its memo", () => {
 });
 
 test("only a refused locked-session request is safe to retry", () => {
-  const unknown = new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-1" } });
+  const unknown = new DuskError("outcome_unknown", "Lost connection", { code: 4900, data: { reason: "outcome_unknown", method: "dusk_sendTransaction", requestId: "req-1" } });
   assert.equal(isRecoverableDuskSessionError({ code: 4100 }), true);
   assert.equal(isRecoverableDuskSessionError({ code: 4900 }), false);
   assert.equal(isRecoverableDuskSessionError(unknown), false);
@@ -56,37 +56,45 @@ test("only a refused locked-session request is safe to retry", () => {
   assert.equal(isRecoverableDuskSessionError(new Error("failed")), false);
 });
 
+const connectedState = (account, chainId = "dusk:2") => ({
+  providers: [{ name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" }],
+  selectedProvider: { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
+  preferredProviderMissing: false,
+  ready: true,
+  capabilities: null,
+  session: account
+    ? { status: "connected", profile: { account, profileId: "p0" }, profiles: [{ account, profileId: "p0" }], network: { chainId } }
+    : { status: "disconnected" },
+});
+
 test("an outcome_unknown disconnect after send dispatch is never retried in withDuskSession", async () => {
   let transferAttempts = 0;
   let callAttempts = 0;
   let reconnects = 0;
-  const unknown = () => new DuskWalletOutcomeUnknownError("Lost connection", { data: { method: "dusk_sendTransaction", requestId: "req-42" } });
+  const unknown = () => new DuskError("outcome_unknown", "Lost connection", { code: 4900, data: { reason: "outcome_unknown", method: "dusk_sendTransaction", requestId: "req-42" } });
   useDuskWallet({
     connect: async () => {
       reconnects += 1;
     },
+    ensureChain: async () => ({ chainId: "dusk:2" }),
     refresh: async () => {},
-    sendContractCall: async () => {
-      callAttempts += 1;
+    sendTransaction: async (tx) => {
+      if (tx.kind === "contract_call") callAttempts += 1;
+      else transferAttempts += 1;
       throw unknown();
     },
-    sendTransfer: async () => {
-      transferAttempts += 1;
-      throw unknown();
-    },
-    state: { authorized: true, chainId: "dusk:2", selectedProfile: { account: "A" } },
-    switchChain: async () => {},
+    state: connectedState("A"),
   });
   await assert.rejects(
     sendDuskTransfer({ amountLux: 1n, memo: "m", to: "B" }, { account: "A", chainId: "dusk:2" }),
-    (error) => error instanceof DuskWalletOutcomeUnknownError && error.code === 4900 && error.data?.reason === "outcome_unknown",
+    (error) => isDuskError(error, "outcome_unknown") && error.code === 4900 && error.data?.reason === "outcome_unknown",
   );
   await assert.rejects(
     sendDuskContractCall(
       { contractId: "11".repeat(32), fnArgs: new Uint8Array([1]), fnName: "deposit", gas: { limit: 1n, price: 1n } },
       { account: "A", chainId: "dusk:2" },
     ),
-    (error) => error instanceof DuskWalletOutcomeUnknownError && error.code === 4900 && error.data?.reason === "outcome_unknown",
+    (error) => isDuskError(error, "outcome_unknown") && error.code === 4900 && error.data?.reason === "outcome_unknown",
   );
   assert.deepEqual([transferAttempts, callAttempts, reconnects], [1, 1, 0]);
 });
@@ -96,14 +104,14 @@ test("a locked session's retry goes only to the account the request was made for
     const sent = [];
     let locked = authorized;
     const fake = {
-      state: { authorized, chainId: "dusk:2", selectedProfile: authorized ? { account: "A" } : null },
+      state: connectedState(authorized ? "A" : null),
       refresh: async () => {},
-      switchChain: async () => {},
+      ensureChain: async () => ({ chainId: "dusk:2" }),
       connect: async () => {
-        fake.state = { ...fake.state, authorized: true, selectedProfile: { account: afterReconnect } };
+        fake.state = connectedState(afterReconnect);
       },
-      sendTransfer: async (request) => {
-        sent.push(fake.state.selectedProfile.account);
+      sendTransaction: async () => {
+        sent.push(fake.state.session.profile.account);
         if (locked) {
           locked = false;
           throw Object.assign(new Error("locked"), { code: 4100 });
@@ -174,6 +182,9 @@ function installWallet({ account = ALICE, during, name = "Dusk Wallet", profileN
     get isAuthorized() {
       return wallet.authorized;
     },
+    get profiles() {
+      return profiles();
+    },
     off: (event, fn) => listeners.set(event, (listeners.get(event) ?? []).filter((item) => item !== fn)),
     on: (event, fn) => listeners.set(event, [...(listeners.get(event) ?? []), fn]),
     async request({ method, params }) {
@@ -218,9 +229,9 @@ test("with two Dusk wallets installed, Connect asks which one, and the page keep
       ["Dusk Web Wallet", "network.dusk.web-wallet", "web"],
     ],
   );
-  assert.equal(dusk.state.selectedProfile, null);
+  assert.equal(dusk.state.session.status, "disconnected");
   await dusk.connect(dusk.choices.find((choice) => choice.name === "Piewallet").id);
-  assert.equal(dusk.state.selectedProfile.account, BOB);
+  assert.equal(dusk.state.session.profile.account, BOB);
   assert.equal(pie.authorized, true);
   assert.deepEqual(dusk.choices, []);
 
@@ -230,9 +241,9 @@ test("with two Dusk wallets installed, Connect asks which one, and the page keep
   installWallet({ account: BOB, name: "Piewallet", rdns: "com.piewallet" }).authorized = true;
   const again = await createDuskConnection();
   assert.deepEqual(again.choices, []);
-  assert.equal(again.state.selectedProfile.account, BOB);
+  assert.equal(again.state.session.profile.account, BOB);
   await again.connect();
-  assert.equal(again.state.selectedProfile.account, BOB);
+  assert.equal(again.state.session.profile.account, BOB);
 });
 
 const pick = (connection, name) => connection.choices.find((choice) => choice.name === name).id;
@@ -256,22 +267,21 @@ test("with two wallets, a connection cancelled in the wallet leaves the choice o
   const next = await createDuskConnection();
   assert.deepEqual(next.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet", "Dusk Web Wallet"]);
   await next.connect(pick(next, "Piewallet"));
-  assert.equal(next.state.selectedProfile.account, BOB);
+  assert.equal(next.state.session.profile.account, BOB);
   assert.deepEqual(next.choices, []);
 });
 
-test("with two wallets, one that doesn't answer when chosen leaves the choice open, also after a reload", { timeout: 5_000 }, async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("with two wallets, one that rejects when chosen leaves the choice open, also after a reload", async () => {
   const storage = webStorage();
   openPage({ storage });
-  installWallet({ stall: true });
+  installWallet({
+    during: (method) => {
+      if (method === "dusk_requestProfiles") throw Object.assign(new Error("Timed out"), { code: 4900, data: { reason: "request_timeout" } });
+    },
+  });
   installWallet({ account: BOB, name: "Piewallet", rdns: "com.piewallet" });
   const dusk = await createDuskConnection();
-  const choosing = dusk.connect(pick(dusk, "Dusk Wallet"));
-  // Dusk Connect gives up on a read after 10 seconds.
-  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  t.mock.timers.tick(10_000);
-  await assert.rejects(choosing, { name: "DuskWalletRequestTimeoutError" });
+  await assert.rejects(dusk.connect(pick(dusk, "Dusk Wallet")), (err) => isDuskError(err, "timeout"));
   assert.deepEqual(dusk.choices.map(({ name }) => name), ["Dusk Wallet", "Piewallet", "Dusk Web Wallet"]);
 
   // Reloaded, with Dusk Wallet answering again: still not taken for you.
@@ -296,9 +306,9 @@ test("a wallet chosen before that's gone isn't swapped for the one installed now
   const dusk = await createDuskConnection();
   assert.equal(dusk.preferredMissing, true);
   assert.deepEqual(dusk.choices.map((choice) => choice.name), ["Dusk Wallet", "Dusk Web Wallet"]);
-  assert.equal(dusk.state.selectedProfile, null);
+  assert.equal(dusk.state.session.status, "disconnected");
   await dusk.connect(pick(dusk, "Dusk Wallet"));
-  assert.equal(dusk.state.selectedProfile.account, ALICE);
+  assert.equal(dusk.state.session.profile.account, ALICE);
   assert.equal(left.authorized, true);
 });
 
@@ -308,14 +318,14 @@ test("the .dusk name Dusk Wallet sends reaches the page whole, however long; any
   installWallet({ profileName: long });
   const dusk = await createDuskConnection();
   await dusk.connect(pick(dusk, "Dusk Wallet"));
-  assert.equal(dusk.state.selectedProfile.name, long);
+  assert.equal(dusk.state.session.profile.name, long);
   for (const sent of ["Alice.dusk", "alice.dusk<b>", "alice"]) {
     openPage();
     installWallet({ profileName: sent });
     const other = await createDuskConnection();
     await other.connect(pick(other, "Dusk Wallet"));
-    assert.equal(other.state.selectedProfile.account, ALICE);
-    assert.equal(other.state.selectedProfile.name, undefined, sent);
+    assert.equal(other.state.session.profile.account, ALICE);
+    assert.equal(other.state.session.profile.name, undefined, sent);
   }
 });
 
@@ -326,7 +336,7 @@ test("a wallet that locks while the page connects it to send sends nothing, and 
     during: (method, self) => method === "dusk_requestProfiles" && self.emit("disconnect", { code: 4900 }),
   });
   const dusk = await createDuskConnection({ connectUrl: "" });
-  assert.equal(dusk.state.selectedProfile, null);
+  assert.equal(dusk.state.session.status, "disconnected");
   const review = { busy: true };
   const said = [];
   await assert.rejects(sendDuskTransfer({ amountLux: 1n, memo: "m", to: BOB }, { account: ALICE }), (error) => {
@@ -338,17 +348,13 @@ test("a wallet that locks while the page connects it to send sends nothing, and 
   assert.deepEqual(said, ["Dusk Wallet locked or changed accounts, so nothing was sent. Close it and review again."]);
 });
 
-test("a wallet slow to answer as the page opens shows as installed, not missing", { timeout: 5_000 }, async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("a wallet slow to answer as the page opens shows as installed, not missing", async () => {
   openPage();
   installWallet({ stall: true });
-  const opening = createDuskConnection({ connectUrl: "" });
-  // Dusk Connect gives up on a read after 10 seconds.
-  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
-  t.mock.timers.tick(10_000);
-  const dusk = await opening;
-  assert.equal(dusk.state.installed, true);
+  const dusk = await createDuskConnection({ connectUrl: "" });
+  assert.equal(dusk.state.providers.length, 1);
   assert.deepEqual(dusk.choices, []);
+  dusk.wallet.destroy();
 });
 
 test("Dusk Web Wallet auto-selects when alone, coexists with an unauthorized extension via chooser + providerId gesture prep, and yields to a returning authorized extension until disconnect", async () => {
@@ -361,7 +367,7 @@ test("Dusk Web Wallet auto-selects when alone, coexists with an unauthorized ext
   };
   // 1. 0 extensions -> 1-click Dusk Web Wallet auto-selected.
   const webOnly = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
-  assert.equal(webOnly.state.installed, true);
+  assert.equal(webOnly.state.providers.length, 1);
   assert.equal(webOnly.isWebPopup, true);
   assert.deepEqual(webOnly.choices, []);
   assert.equal(prepareDuskGesture({ expected: { account: ALICE, chainId: "dusk:2" }, keepOpenForFlow: true }), true);
@@ -379,7 +385,7 @@ test("Dusk Web Wallet auto-selects when alone, coexists with an unauthorized ext
   };
   installWallet();
   const both = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
-  assert.equal(both.state.installed, true);
+  assert.equal(both.state.providers.length, 2);
   assert.equal(both.preferredMissing, false);
   assert.deepEqual(
     both.choices.map(({ name, transport }) => [name, transport]),
@@ -406,8 +412,8 @@ test("Dusk Web Wallet auto-selects when alone, coexists with an unauthorized ext
   };
   installWallet().authorized = true;
   const returning = await createDuskConnection({ connectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" });
-  assert.equal(returning.state.installed, true);
-  assert.equal(returning.state.authorized, true);
+  assert.equal(returning.state.providers.length, 2);
+  assert.equal(returning.state.session.status, "connected");
   assert.equal(returning.isWebPopup, false);
   assert.deepEqual(returning.choices, []);
   assert.equal(prepareDuskGesture({ keepOpenForFlow: true }), false);
@@ -430,19 +436,20 @@ test("omitting the optional account still pins both resolved account and chainId
   let preparedBeforeDispatch = null;
   useDuskWallet({
     connect: async () => {},
+    ensureChain: async () => ({ chainId: "dusk:2" }),
     provider: fakePopupProvider,
     refresh: async () => {},
-    sendTransfer: async (tx) => {
+    sendTransaction: async (tx) => {
       preparedBeforeDispatch = structuredClone(prepared);
       sent.push(tx);
       return { hash: "ab".repeat(32) };
     },
-    state: { authorized: true, chainId: "dusk:2", selectedProfile: { account: ALICE } },
-    switchChain: async () => {},
+    state: connectedState(ALICE),
   });
   await sendDuskTransfer({ amountLux: 5n, memo: "m", to: BOB }, { chainId: "dusk:2" });
   assert.equal(sent.length, 1);
   // First prep keeps flow open without an incomplete partial expected; once account resolves, expected pins BOTH account and chainId BEFORE dispatch.
   assert.equal(preparedBeforeDispatch[0].expected, undefined);
   assert.deepEqual(preparedBeforeDispatch.at(-1), { expected: { account: ALICE, chainId: "dusk:2" }, keepOpenForFlow: true });
+  assert.deepEqual(sent[0].expected, { account: ALICE, chainId: "dusk:2" });
 });

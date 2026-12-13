@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { DuskWalletOutcomeUnknownError } from "@dusk/connect";
+import { DuskError } from "@dusk/connect";
 import { networks } from "@dusk-network/networks";
 
 // The page as testnet's site runs it, with its settings from deployments.json:
@@ -137,19 +137,30 @@ function pageRoot() {
 const rejected = () => Object.assign(new Error("User rejected the request."), { code: 4001 });
 
 /** Dusk Wallet, connected to `account` where one is given, that refuses to connect and doesn't let go when asked. */
+const duskSessionOf = (account, chainId = cfg.dusk.chainId) =>
+  account
+    ? { status: "connected", profile: { account, profileId: "p0" }, profiles: [{ account, profileId: "p0" }], network: { chainId } }
+    : { status: "disconnected" };
+
 function duskWallet(account) {
+  const info = { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "dusk-wallet" };
   return {
     connect: async () => {
       throw rejected();
     },
     disconnect: async () => false,
+    ensureChain: async () => ({ chainId: cfg.dusk.chainId }),
     provider: { name: "Dusk Wallet" },
-    providers: [{ name: "Dusk Wallet", rdns: "network.dusk.wallet", uuid: "dusk-wallet" }],
-    ready: async () => {},
     refresh: async () => {},
-    state: { authorized: Boolean(account), chainId: cfg.dusk.chainId, installed: true, selectedProfile: account ? { account } : null },
+    state: {
+      providers: [info],
+      selectedProvider: info,
+      preferredProviderMissing: false,
+      ready: true,
+      capabilities: null,
+      session: duskSessionOf(account),
+    },
     subscribe: () => () => {},
-    switchChain: async () => {},
   };
 }
 
@@ -355,13 +366,13 @@ test("a refusal stays through the wallet's news when no account changed, and goe
   await root.press({ action: "connect-dusk" });
   assert.match((await said(t, slots)).shown.join(" "), /\bcancelled\b/iu);
   // Still no profile chosen, with or without one named.
-  for (const news of [{ ...wallet.state }, { ...wallet.state, selectedProfile: undefined }]) {
+  for (const news of [{ ...wallet.state }, { ...wallet.state, session: { status: "disconnected" } }]) {
     tell(news);
     await settle();
     assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /\bcancelled\b/iu);
   }
   // Connected after all.
-  tell({ ...wallet.state, authorized: true, selectedProfile: { account: ACCOUNT } });
+  tell({ ...wallet.state, session: duskSessionOf(ACCOUNT) });
   await settle();
   assert.deepEqual(partsOf(slots.main.innerHTML, "message"), []);
 });
@@ -381,7 +392,7 @@ test("why a claim for an unknown account didn't go stays while that's so, throug
   const wallet = { ...duskWallet(ACCOUNT), subscribe: (each) => ((listener = each), () => {}) };
   // Dusk Wallet on another profile: its state, and its news of it.
   const switchTo = (account) => {
-    wallet.state = { ...wallet.state, selectedProfile: { account } };
+    wallet.state = { ...wallet.state, session: duskSessionOf(account) };
     listener(wallet.state);
   };
   const { root, slots } = await openPage(t, `#/transfer/${HELD.hash}`, [HELD], { wallet });
@@ -408,7 +419,7 @@ test("choosing another profile keeps why a claim didn't go while that's so, and 
   let next = networks.mainnet.routes.services[0].account;
   const wallet = { ...duskWallet(ACCOUNT), subscribe: (each) => ((listener = each), () => {}) };
   const switchTo = (account) => {
-    wallet.state = { ...wallet.state, authorized: Boolean(account), selectedProfile: account ? { account } : null };
+    wallet.state = { ...wallet.state, session: duskSessionOf(account) };
     listener(wallet.state);
   };
   // Dusk Wallet lets go when the test says, and connects the profile chosen next.
@@ -627,8 +638,7 @@ function duskSender(account) {
     refresh: async () => {
       if (holding) await new Promise((resolve) => held.push(resolve));
     },
-    sendContractCall: send,
-    sendTransfer: send,
+    sendTransaction: send,
     subscribe: (each) => ((listener = each), () => {}),
   };
   return {
@@ -641,7 +651,7 @@ function duskSender(account) {
     },
     sent,
     switchTo: (next) => {
-      wallet.state = { ...wallet.state, selectedProfile: next ? { account: next } : null };
+      wallet.state = { ...wallet.state, session: duskSessionOf(next) };
       listener(wallet.state);
     },
     wallet,
@@ -694,7 +704,7 @@ test("a review closes once a wallet switch changes what it would send, and nothi
     assert.equal(slots.sheet.open, true, switched);
     // Dusk Wallet on another profile, which it would pay now, or the EVM wallet on another account, which would sign it.
     if (switched === "dusk") {
-      wallet.state = { ...wallet.state, selectedProfile: { account: OTHER } };
+      wallet.state = { ...wallet.state, session: duskSessionOf(OTHER) };
       listener(wallet.state);
     } else evm.switchTo("0x00000000000000000000000000000000000000e1");
     await settle();
@@ -1137,12 +1147,13 @@ test("outcome_unknown during confirmReview stays visible and stale even if the r
   void setEvmWalletStateForTests;
   let releaseSend;
   const unknownError = () =>
-    new DuskWalletOutcomeUnknownError("Lost connection to Dusk Web Wallet", {
-      data: { method: "dusk_sendTransaction", requestId: "req-99" },
+    new DuskError("outcome_unknown", "Lost connection to Dusk Web Wallet", {
+      code: 4900,
+      data: { reason: "outcome_unknown", method: "dusk_sendTransaction", requestId: "req-99" },
     });
   const wallet = {
     ...duskWallet(ACCOUNT),
-    sendContractCall: () =>
+    sendTransaction: () =>
       new Promise((_resolve, reject) => {
         releaseSend = () => reject(unknownError());
       }),
@@ -1173,7 +1184,7 @@ test("outcome_unknown during confirmReview stays visible and stale even if the r
   assert.equal(typeof releaseSend, "function");
 
   // Simulate the wallet account changing while the send popup is in flight, THEN popup closes with outcome_unknown!
-  wallet.state = { ...wallet.state, selectedProfile: { account: OTHER } };
+  wallet.state = { ...wallet.state, session: duskSessionOf(OTHER) };
   duskListener?.(wallet.state);
   releaseSend();
   await settle();
@@ -1189,7 +1200,7 @@ test("outcome_unknown during confirmReview stays visible and stale even if the r
   assert.doesNotMatch(slots.main.innerHTML, /The proof wasn't sent/iu);
 
   // Disconnecting or switching to a non-matching account AFTER outcome_unknown STILL must not auto-close the warning or restore Confirm!
-  wallet.state = { ...wallet.state, authorized: false, selectedProfile: null };
+  wallet.state = { ...wallet.state, session: duskSessionOf(null) };
   duskListener?.(wallet.state);
   await settle();
   assert.equal(slots.sheet.open, true);
@@ -1272,7 +1283,7 @@ test("popup-blocked sheet over an open busy review preserves the review on Cance
   // Connect through the real web popup provider so provider state is genuinely authorized on cfg.dusk.chainId.
   await root.press({ action: "connect-dusk" });
   await settle();
-  assert.equal(getDuskWallet().state.selectedProfile?.account, ACCOUNT);
+  assert.equal(getDuskWallet().state.session.profile?.account, ACCOUNT);
 
   // Now block popups, open the Prove review sheet, wait for async preparation + Confirm guard, and press Confirm!
   allowOpen = false;
@@ -1326,8 +1337,7 @@ test("popup-blocked sheet over an open busy review preserves the review on Cance
   assert.doesNotMatch(slots.sheet.innerHTML, /Continue in Dusk Wallet/u);
 });
 
-test("clicking Connect during Dusk probe waits for state.dusk instead of returning silently", async (t) => {
-  // Delayed wallet.ready() + click Connect before start() resolves -> connects cleanly without silently returning.
+test("clicking Connect during Dusk startup waits for state.dusk instead of returning silently", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
   const items = new Map([[`dusk-bridge:activity:v2:${cfg.profile}`, "[]"]]);
   globalThis.localStorage = { getItem: (k) => items.get(k) ?? null, removeItem: (k) => items.delete(k), setItem: (k, v) => items.set(k, String(v)) };
@@ -1341,7 +1351,6 @@ test("clicking Connect during Dusk probe waits for state.dusk instead of returni
     delete globalThis.addEventListener;
   });
 
-  let releaseReady;
   let connectCalls = 0;
   const slowWallet = {
     ...duskWallet(""),
@@ -1349,17 +1358,14 @@ test("clicking Connect during Dusk probe waits for state.dusk instead of returni
       connectCalls += 1;
       return [{ account: ACCOUNT, profileId: "p0" }];
     },
-    ready: () => new Promise((r) => { releaseReady = r; }),
   };
   useDuskWallet(slowWallet);
   const cfgWithWeb = { ...cfg, dusk: { ...cfg.dusk, webWalletConnectUrl: "https://apps.testnet.dusk.network/wallet/connect.html" } };
   const page1 = pageRoot();
   const startP = createAppController(page1.root, { cfg: cfgWithWeb, routes, services }).start();
-  // Before probe resolves, Connect Dusk Wallet is already rendered (no 2s "Get Dusk Wallet" flash)
+  // Before start resolves, Connect Dusk Wallet is already rendered (no "Get Dusk Wallet" flash)
   assert.match(page1.slots.header.innerHTML, /Connect Dusk Wallet/u);
-  const earlyClick = page1.root.press({ action: "connect-dusk" });
-  releaseReady();
-  await earlyClick;
+  await page1.root.press({ action: "connect-dusk" });
   await startP;
   assert.equal(connectCalls, 1);
 });
@@ -1369,10 +1375,10 @@ test("fresh send outcome_unknown with error.data.hash persists Activity using re
   let releaseSend;
   const sendWallet = {
     ...duskWallet(ACCOUNT),
-    sendContractCall: () =>
+    sendTransaction: () =>
       new Promise((_, reject) => {
         releaseSend = () =>
-          reject(new DuskWalletOutcomeUnknownError("Unclear", { data: { hash: txHash, method: "dusk_sendTransaction", reason: "outcome_unknown" } }));
+          reject(new DuskError("outcome_unknown", "Unclear", { code: 4900, data: { hash: txHash, method: "dusk_sendTransaction", reason: "outcome_unknown" } }));
       }),
   };
   let duskSub;
@@ -1399,7 +1405,7 @@ test("fresh send outcome_unknown with error.data.hash persists Activity using re
   await settle();
   assert.equal(typeof releaseSend, "function");
   // Switch active account mid-flight before error lands to verify recorded sender is review.signer (ACCOUNT), not OTHER!
-  sendWallet.state = { ...sendWallet.state, selectedProfile: { account: OTHER } };
+  sendWallet.state = { ...sendWallet.state, session: duskSessionOf(OTHER) };
   duskSub?.(sendWallet.state);
   releaseSend();
   await settle();
@@ -1415,8 +1421,8 @@ test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane 
   const txHash = "ef".repeat(32);
   const claimWallet = {
     ...duskWallet(ACCOUNT),
-    sendContractCall: async () => {
-      throw new DuskWalletOutcomeUnknownError("Unclear", { data: { hash: txHash, method: "dusk_sendTransaction", reason: "outcome_unknown" } });
+    sendTransaction: async () => {
+      throw new DuskError("outcome_unknown", "Unclear", { code: 4900, data: { hash: txHash, method: "dusk_sendTransaction", reason: "outcome_unknown" } });
     },
   };
   const claimServices = {
@@ -1479,24 +1485,32 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
   const order = [];
   const listeners = new Set();
   let failNextConnect = true;
+  const providers = [
+    { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
+    { name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" },
+  ];
   const multiWallet = {
     connect: async (opts) => {
-      order.push(["connect", opts?.reason]);
+      order.push(["connect", opts?.providerId ?? null]);
+      if (opts?.providerId) {
+        const picked = providers.find((p) => p.uuid === opts.providerId) ?? null;
+        multiWallet.provider = { isDusk: true };
+        multiWallet.state = { ...multiWallet.state, selectedProvider: picked };
+      }
       if (failNextConnect) {
         failNextConnect = false;
         throw Object.assign(new Error("User rejected"), { code: 4001 });
       }
       multiWallet.state = {
         ...multiWallet.state,
-        authorized: true,
-        selectedProfile: { account: ACCOUNT, profileId: "p0" },
+        session: duskSessionOf(ACCOUNT, "dusk:2"),
       };
       for (const fn of listeners) fn(multiWallet.state);
-      return [multiWallet.state.selectedProfile];
+      return [multiWallet.state.session.profile];
     },
     disconnect: async () => {
-      order.push(["disconnect", multiWallet.state.providerId]);
-      multiWallet.state = { ...multiWallet.state, authorized: false, selectedProfile: null };
+      order.push(["disconnect", multiWallet.state.selectedProvider?.uuid ?? null]);
+      multiWallet.state = { ...multiWallet.state, session: duskSessionOf(null) };
       for (const fn of listeners) fn(multiWallet.state);
       return true;
     },
@@ -1505,26 +1519,14 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
       return providerId === "web-1";
     },
     provider: null,
-    // Extension omits transport (matching real wallet/src/inpage.js); Dusk connection still labels it "Browser extension".
-    providers: [
-      { name: "Dusk Wallet", rdns: "network.dusk.wallet", uuid: "ext-1" },
-      { name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" },
-    ],
-    ready: async () => {},
     refresh: async () => multiWallet.state,
-    selectProvider: async (id) => {
-      order.push(["select", id]);
-      multiWallet.provider = { isDusk: true };
-      multiWallet.state = { ...multiWallet.state, providerId: id };
-      return multiWallet.state;
-    },
     state: {
-      authorized: false,
-      chainId: "dusk:2",
-      installed: true,
+      providers,
+      selectedProvider: null,
       preferredProviderMissing: true,
-      providerId: null,
-      selectedProfile: null,
+      ready: true,
+      capabilities: null,
+      session: duskSessionOf(null),
     },
     subscribe: (fn) => {
       listeners.add(fn);
@@ -1574,8 +1576,7 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
   await settle();
   assert.deepEqual(order, [
     ["prepare", "web-1", false],
-    ["select", "web-1"],
-    ["connect", "bridge_recipient"],
+    ["connect", "web-1"],
   ]);
   assert.doesNotMatch(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled in your wallet/u);
 
@@ -1598,7 +1599,123 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet prepares its gesture 
     ["prepare", null, false],
     ["disconnect", "web-1"],
     ["prepare", "web-1", false],
-    ["select", "web-1"],
-    ["connect", "bridge_recipient"],
+    ["connect", "web-1"],
   ]);
+});
+
+test("connected phone web wallet never shows desktop-only copy and connectedProofSubmitter reads state.session", async (t) => {
+  const { connectedProofSubmitter, proofSubmitterFor } = await import("./services.js");
+  const prevMatchMedia = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: true });
+  t.after(() => { globalThis.matchMedia = prevMatchMedia; });
+
+  const connectedWallet = {
+    connect: async () => [],
+    disconnect: async () => true,
+    ensureChain: async () => ({ chainId: cfg.dusk.chainId }),
+    prepareProviderGesture: () => true,
+    provider: { isDusk: true, request: async () => null, on() {}, off() {} },
+    refresh: async () => connectedWallet.state,
+    state: {
+      providers: [{ icon: "", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" }],
+      selectedProvider: { icon: "", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" },
+      preferredProviderMissing: false,
+      ready: true,
+      capabilities: null,
+      session: duskSessionOf(ACCOUNT, cfg.dusk.chainId),
+    },
+    subscribe: (fn) => { fn(connectedWallet.state); return () => {}; },
+  };
+  useDuskWallet(connectedWallet);
+  t.after(() => useDuskWallet(null));
+  assert.equal(connectedProofSubmitter(), proofSubmitterFor(ACCOUNT));
+
+  const { slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], {
+    account: ACCOUNT,
+    wallet: connectedWallet,
+  });
+  assert.doesNotMatch(slots.main.innerHTML, /Needs Dusk Wallet on a computer/u);
+});
+
+test("already-connected withdrawal review on the expected chain skips extra popup prep", async (t) => {
+  let prepCalls = 0;
+  const connectedWallet = {
+    connect: async () => [],
+    disconnect: async () => true,
+    ensureChain: async () => ({ chainId: cfg.dusk.chainId }),
+    prepareProviderGesture: () => { prepCalls++; return true; },
+    provider: { isDusk: true, request: async () => null, on() {}, off() {} },
+    refresh: async () => connectedWallet.state,
+    state: {
+      providers: [{ icon: "", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" }],
+      selectedProvider: { icon: "", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web", uuid: "web-1" },
+      preferredProviderMissing: false,
+      ready: true,
+      capabilities: null,
+      session: duskSessionOf(ACCOUNT, cfg.dusk.chainId),
+    },
+    subscribe: (fn) => { fn(connectedWallet.state); return () => {}; },
+  };
+  const withdrawalEntry = {
+    amountLux: "200000000000",
+    destination: ACCOUNT,
+    hash: `0x${"ab".repeat(32)}`,
+    id: "w-1",
+    routeId: "dusk-evm-to-dusk",
+    sourceAt: Date.now() - 60_000,
+    stage: "ready_to_prove",
+    status: "pending",
+  };
+  const { root, slots } = await openPage(t, `#/transfer/${withdrawalEntry.hash}`, [withdrawalEntry], {
+    account: ACCOUNT,
+    wallet: connectedWallet,
+    withdrawals: {
+      check: async () => ({ stage: "ready_to_prove" }),
+      proveRequest: async () => ({ contractId: "0x" + "11".repeat(32), fnName: "prove", fnArgs: "0x", gas: { limit: "1", price: "1" }, deposit: "0" }),
+    },
+  });
+  assert.match(slots.main.innerHTML, /data-action="withdrawal-prove"/u);
+  prepCalls = 0;
+  await root.press({ action: "withdrawal-prove", id: withdrawalEntry.id });
+  assert.equal(prepCalls, 0);
+});
+
+test("withdrawal receipt gates canAct on duskAvailable and connectedProofSubmitter returns null when disconnected", async (t) => {
+  const { connectedProofSubmitter } = await import("./services.js");
+  const missingWallet = {
+    connect: async () => [],
+    disconnect: async () => true,
+    ensureChain: async () => ({ chainId: cfg.dusk.chainId }),
+    prepareProviderGesture: () => false,
+    provider: null,
+    refresh: async () => missingWallet.state,
+    state: {
+      providers: [],
+      selectedProvider: null,
+      preferredProviderMissing: false,
+      ready: true,
+      capabilities: null,
+      session: duskSessionOf(null),
+    },
+    subscribe: (fn) => { fn(missingWallet.state); return () => {}; },
+  };
+  useDuskWallet(missingWallet);
+  t.after(() => useDuskWallet(null));
+  assert.equal(connectedProofSubmitter(), null);
+
+  const withdrawalEntry = {
+    amountLux: "200000000000",
+    destination: ACCOUNT,
+    hash: `0x${"ab".repeat(32)}`,
+    id: "w-1",
+    routeId: "dusk-evm-to-dusk",
+    sourceAt: Date.now() - 60_000,
+    stage: "ready_to_prove",
+    status: "pending",
+  };
+  const { slots } = await openPage(t, `#/transfer/${withdrawalEntry.hash}`, [withdrawalEntry], {
+    account: null,
+    wallet: missingWallet,
+  });
+  assert.doesNotMatch(slots.main.innerHTML, /data-action="withdrawal-prove"/u);
 });
