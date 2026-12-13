@@ -16,6 +16,9 @@ import { formatTime } from "@dusk-network/networks/format";
 
 const LUX_DECIMALS = 9;
 
+/** EVM chains count DUSK in 18 decimals, Dusk in 9: the wei in a Lux. */
+export const WEI_PER_LUX = 1_000_000_000n;
+
 /** Lux for an amount field, as the field reads it back. */
 export const amountForInput = (lux) => amountForField(formatDuskPlain(lux));
 
@@ -108,7 +111,7 @@ const shortFee = (lux, round) => formatShared(lux, { locale: amountLocale(), rou
 export const formatMaxFee = (lux) => (BigInt(lux) > 0n ? shortFee(lux, "up") : "0");
 
 /** The same, for a fee DuskEVM counts in wei: up to the Lux above it, so it never reads lower. */
-export const formatMaxFeeWei = (wei) => formatMaxFee((BigInt(wei) + 999_999_999n) / 1_000_000_000n);
+export const formatMaxFeeWei = (wei) => formatMaxFee((BigInt(wei) + WEI_PER_LUX - 1n) / WEI_PER_LUX);
 
 
 /**

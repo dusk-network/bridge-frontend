@@ -7,14 +7,13 @@
 import { encodeBase58 } from "@dusk-network/networks/account";
 import { formatContractId } from "@dusk-network/networks/format";
 
-import { sha256Hex } from "./data-driver.js";
 import { amountForUnits, formatDusk, formatToken } from "./format.js";
 import { duskRecipientHash, readTransferRemoteArgs } from "./hyperlane.js";
 import { approveRequest, claimRequest } from "./hyperlane-requests.js";
 import { networkName } from "./names.js";
 import { reviewChecks } from "./page-models.js";
 import { buildQuote } from "./quote.js";
-import { transferRemoteLines } from "./wallet-lines.js";
+import { argsSummary, transferRemoteLines } from "./wallet-lines.js";
 
 /**
  * A transfer back to Dusk's review at the delivery fee `fee` and the route's
@@ -45,7 +44,7 @@ export function evmReviewParts(route, { amountLux, cfg, destination, duskAccount
     lines:
       fee === null || fee === undefined
         ? null
-        : transferRemoteLines({ amount: amountLux, cfg, fee: quote.evmFeeWei ?? null, recipient: destination, recipientHash: duskRecipientHash(destination), token: route.hyperlane, value: fee }),
+        : transferRemoteLines({ amount: amountLux, cfg, recipientHash: duskRecipientHash(destination), token: route.hyperlane, value: fee }),
     ready: fee !== null && fee !== undefined,
   };
 }
@@ -64,12 +63,11 @@ export function evmReviewParts(route, { amountLux, cfg, destination, duskAccount
 export async function callDetails(request, { cfg, reads, token }) {
   if (!request || request.fnName === "approve") return null;
   const bytes = Uint8Array.from(request.fnArgs ?? []);
-  const hash = await sha256Hex(bytes);
   const id = formatContractId(request.contractId);
   const rows = [
     { label: "Method", mono: true, value: request.fnName },
     { full: id, label: "Contract", mono: true, value: formatContractId(id, { short: true }) },
-    { label: "Call data", mono: true, value: `${bytes.length} bytes · sha256=${hash.slice(0, 12)}…${hash.slice(-8)}` },
+    { label: "Call data", mono: true, value: await argsSummary(bytes) },
   ];
   if (request.fnName === "transfer_remote") {
     const args = readTransferRemoteArgs(bytes);

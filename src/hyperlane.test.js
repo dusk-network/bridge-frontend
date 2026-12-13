@@ -14,7 +14,6 @@ import {
   carries,
   duskRecipientHash,
   evmRecipient,
-  hyperlaneToken,
   readBool,
   readTransferRemoteArgs,
   readU64,
@@ -56,8 +55,6 @@ test("testnet's Hyperlane routes are the deployment's record: Dusk testnet and S
   );
   assert.deepEqual(bySymbol.EURd.routes, { in: "sepolia-to-dusk-eurd", out: "dusk-to-sepolia-eurd" });
   assert.deepEqual(bySymbol.DUSK.routes, { in: "sepolia-to-dusk", out: "dusk-to-sepolia" });
-  assert.deepEqual(hyperlaneToken(hyperlane, "sepolia-to-dusk-usdd"), { direction: "in", token: bySymbol.USDd });
-  assert.equal(hyperlaneToken(hyperlane, "dusk-to-ethereum"), null);
   // The measured times, as expectations.
   assert.deepEqual(hyperlane.seconds, { in: 60, out: 20 });
 });

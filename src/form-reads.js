@@ -3,9 +3,8 @@
 // lands only if no newer read of its kind started since, so a slower, older
 // answer never overwrites a newer one.
 
+import { WEI_PER_LUX } from "./format.js";
 import { duskRecipientHash } from "./hyperlane.js";
-
-const WEI_PER_LUX = 1_000_000_000n;
 
 /**
  * @param {object} deps

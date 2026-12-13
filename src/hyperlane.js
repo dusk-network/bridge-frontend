@@ -137,15 +137,6 @@ export function hyperlaneConfig(profile, { evmNetworks = {}, wanted = null } = {
   });
 }
 
-/** The token a Hyperlane route moves, by its route ID, with which way it goes. */
-export function hyperlaneToken(hyperlane, routeId) {
-  for (const token of hyperlane?.tokens ?? []) {
-    if (token.routes.out === routeId) return { direction: "out", token };
-    if (token.routes.in === routeId) return { direction: "in", token };
-  }
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // Bytes
 // ---------------------------------------------------------------------------

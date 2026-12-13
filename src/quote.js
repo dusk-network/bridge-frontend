@@ -7,12 +7,10 @@ import { normalizeAmount, parseDusk, readAmount } from "@dusk-network/app-core/a
 import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/networks/duskevm";
 import { DEPOSIT_GAS, TRANSFER_GAS, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/networks/gas";
 
-import { aboutFee, decimalSeparator, formatDateTime, formatDusk, formatLux, formatMaxFee, formatMaxFeeWei, formatShort, formatToken, formatUnitsGrouped } from "./format.js";
+import { WEI_PER_LUX, aboutFee, decimalSeparator, formatDateTime, formatDusk, formatLux, formatMaxFee, formatMaxFeeWei, formatShort, formatToken, formatUnitsGrouped } from "./format.js";
 import { HYPERLANE_GAS, U64_MAX } from "./hyperlane.js";
 import { gasCoin, networkName, routeUnits, tokenName } from "./names.js";
 import { routeTime, routeTimeText } from "./route-times.js";
-
-const WEI_PER_LUX = 1_000_000_000n;
 
 /**
  * The typed amount in plain form, or why it can't be read. One that could

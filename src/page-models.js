@@ -8,7 +8,7 @@ import { aboutTime, durationWords, formatEvmAddress } from "@dusk-network/networ
 
 import { explorerAddressUrl } from "./contracts.js";
 import { groupTransfers, shownFor } from "./discovery.js";
-import { aboutFee, formatDateTime, formatDusk, formatLux, formatMaxFee, formatMaxFeeWei, formatShort, formatToken, formatTokenShort, formatUnitsGrouped } from "./format.js";
+import { WEI_PER_LUX, aboutFee, formatDateTime, formatDusk, formatLux, formatMaxFee, formatMaxFeeWei, formatShort, formatToken, formatTokenShort, formatUnitsGrouped } from "./format.js";
 import { HYPERLANE_GAS } from "./hyperlane.js";
 import { gasCoin, networkName, routeTitle, routeUnits, tokenName } from "./names.js";
 import { transferHref } from "./permalink.js";
@@ -20,8 +20,6 @@ import { copyButton, wholeNumbers } from "./views.js";
 import { revokeLines } from "./wallet-lines.js";
 
 export const DUSK_WALLET_URL = "https://docs.dusk.network/use/wallets/#dusk-wallet";
-
-const WEI_PER_LUX = 1_000_000_000n;
 
 /** The wallet a page names: "MetaMask", or a plain description. */
 export const evmWalletName = (evm) => evm?.walletName || "your EVM wallet";
@@ -191,7 +189,7 @@ export function revokeReview(route, { cfg, evm, feeWei = null, reads, walletName
     },
     privacy: "Public: your account and the revoke",
     // What the wallet's window will show, the token, the spender and the new limit, 0, under Details.
-    steps: [{ confirmLabel: "Revoke approval", lines: revokeLines({ cfg, fee: feeWei, network }), ready: true, title: "Revoke the approval", walletName }],
+    steps: [{ confirmLabel: "Revoke approval", lines: revokeLines({ cfg, network }), ready: true, title: "Revoke the approval", walletName }],
     sub: "",
   };
 }
@@ -384,23 +382,6 @@ export function balanceLine(route, holdings) {
 }
 
 /**
- * What the form offers to send, in the one number format of the form: up to
- * 4 decimals, trimmed, as the balance above it. Max leaves the network fee
- * where it comes from the same balance.
- */
-export function availableLine(route, maxLux) {
-  if (maxLux === null || maxLux === undefined) return { available: "", availableLabel: "", canMax: false };
-  if (route.mode === "hyperlane")
-    return { available: formatToken(maxLux, route.token, 4), availableLabel: route.token.symbol === "DUSK" && route.signer === "dusk" ? "Available after fees" : "Available", canMax: maxLux > 0n };
-  const migration = route.mode === "migration";
-  return {
-    available: migration ? `${formatLux(maxLux, 4)} ${tokenName(route.from.id)}` : formatDusk(maxLux, 4),
-    availableLabel: migration ? "Available" : "Available after fees",
-    canMax: maxLux > 0n,
-  };
-}
-
-/**
  * What a proof or a claim makes public: the Dusk account that sends it is
  * linked to the withdrawal for good.
  */
@@ -561,7 +542,7 @@ export function feesTotal(rows) {
     }
   const parts = [...coins].map(([coin, total]) => {
     if (coin !== "DUSK") return { exact: `${formatUnitsGrouped(total, 18)} ${coin}`, text: aboutFee(total, 18, coin) };
-    const lux = total / 1_000_000_000n;
+    const lux = total / WEI_PER_LUX;
     return { exact: formatDusk(lux), text: `${formatShort(lux, 9, "nearest").text} DUSK` };
   });
   return { exact: parts.map((part) => part.exact).join(" + "), text: parts.map((part) => part.text).join(" + ") };

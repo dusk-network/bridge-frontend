@@ -1,10 +1,7 @@
-// Runs a contract's data-driver WASM: JSON in, rkyv bytes out, and back.
-// The FFI matches the data drivers Dusk Forge builds (and Dusk Connect runs).
+// A contract's data-driver WASM: JSON in, rkyv bytes out, and back. Each is
+// loaded from the app's own files, checked against its pinned hash first.
 
-const OUT_START = 64 * 1024;
-const OUT_MAX = 2 * 1024 * 1024;
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+import { loadWasmDataDriver } from "@dusk/connect";
 
 export function toHex(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
@@ -37,92 +34,15 @@ export function driverJson(args) {
       );
 }
 
+/** A driver from its WASM, run by Dusk Connect: each call's bytes in and out, or its error. */
 export async function loadDataDriver(bytes) {
-  const { instance } = await WebAssembly.instantiate(bytes, { env: {} });
-  const ffi = instance.exports;
-  if (!ffi.memory || typeof ffi.alloc !== "function")
-    throw new Error("Invalid data driver: missing memory or alloc.");
-  const memory = ffi.memory;
-
-  const put = (data) => {
-    const ptr = ffi.alloc(data.length);
-    new Uint8Array(memory.buffer, ptr, data.length).set(data);
-    return ptr;
-  };
-  const free = (ptr, len) => {
-    try {
-      ffi.dealloc(ptr, len);
-    } catch {
-      // The driver owns its allocator; a failed free only leaks scratch space.
-    }
-  };
-  const readOut = (ptr, size) => {
-    const length = new DataView(memory.buffer, ptr, 4).getUint32(0, true);
-    if (length > size - 4) throw new Error(`Invalid output size: ${length}`);
-    return new Uint8Array(memory.buffer, ptr + 4, length).slice();
-  };
-  const lastError = () => {
-    const size = 4 * 1024;
-    const ptr = ffi.alloc(size);
-    try {
-      ffi.get_last_error(ptr, size);
-      return decoder.decode(readOut(ptr, size));
-    } catch {
-      return "";
-    } finally {
-      free(ptr, size);
-    }
-  };
-  const callOut = (call) => {
-    for (let size = OUT_START; size <= OUT_MAX; size *= 2) {
-      const ptr = ffi.alloc(size);
-      try {
-        const code = call(ptr, size);
-        if (code === 0) return readOut(ptr, size);
-        const error = lastError();
-        if (/buffer.*small|insufficient|out_size/iu.test(error) && size < OUT_MAX)
-          continue;
-        throw new Error(error || `Data driver call failed (${code}).`);
-      } finally {
-        free(ptr, size);
-      }
-    }
-    throw new Error("Data driver output is too large.");
-  };
-  const withBytes = (data, use) => {
-    const ptr = put(data);
-    try {
-      return use(ptr, data.length);
-    } finally {
-      free(ptr, data.length);
-    }
-  };
-  const twoInputs = (exportName, first, second) =>
-    withBytes(encoder.encode(first), (aPtr, aLen) =>
-      withBytes(second, (bPtr, bLen) =>
-        callOut((outPtr, outSize) =>
-          ffi[exportName](aPtr, aLen, bPtr, bLen, outPtr, outSize),
-        ),
-      ),
-    );
-
+  const driver = await loadWasmDataDriver(bytes);
   try {
-    ffi.init?.();
+    driver.init();
   } catch {
     // Drivers without global state have nothing to initialise.
   }
-
-  return Object.freeze({
-    encodeInputFn: (fnName, json) =>
-      twoInputs("encode_input_fn", String(fnName), encoder.encode(json)),
-    decodeOutputFn: (fnName, bytes) =>
-      JSON.parse(decoder.decode(twoInputs("decode_output_fn", fnName, bytes))),
-    decodeInputFn: (fnName, bytes) =>
-      JSON.parse(decoder.decode(twoInputs("decode_input_fn", fnName, bytes))),
-    // An event's data, by its topic, as the contract emitted it.
-    decodeEvent: (topic, bytes) =>
-      JSON.parse(decoder.decode(twoInputs("decode_event", topic, bytes))),
-  });
+  return driver;
 }
 
 /**

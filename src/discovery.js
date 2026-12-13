@@ -15,10 +15,10 @@ import { routes } from "@dusk-network/networks";
 import { formatEvmAddress } from "@dusk-network/networks/format";
 
 import { entryId } from "./activity.js";
+import { WEI_PER_LUX } from "./format.js";
 import { pageStorage as defaultStorage } from "./page-storage.js";
 import { heldForAnother, heldInEscrow, sentToSomeoneElse, withdrawalNextAction } from "./transfer-view.js";
 
-const WEI_PER_LUX = 1_000_000_000n;
 const TERMINAL = new Set(["completed", "failed"]);
 const STORAGE_PREFIX = "dusk-bridge:discovery:v1";
 

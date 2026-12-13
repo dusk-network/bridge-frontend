@@ -145,8 +145,8 @@ export function paidOf(page) {
 /** Each of a receipt's steps, as shown: what it says, what its Copy button copies, and where its link goes. */
 export const stepPartsOf = (page) => partsOf(page, "step").map((part) => ({ copies: copiesOf(part), links: linksOf(part), text: textOf(part) }));
 
-/** A wallet's lines, other than its head, by their labels. */
-export const byLabel = (lines) => Object.fromEntries(lines.filter((line) => !line.kind).map((line) => [line.label, line]));
+/** A wallet's lines by their labels. */
+export const byLabel = (lines) => Object.fromEntries(lines.map((line) => [line.label, line]));
 
 /**
  * `field` shows, with `value` in full as text a reader sees, not only in a

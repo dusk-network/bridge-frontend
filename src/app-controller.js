@@ -28,7 +28,7 @@ import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvm
 import { fitAmounts } from "./fit.js";
 import { createFormReads } from "./form-reads.js";
 import { createMotion, foldSections } from "./motion.js";
-import { amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatMaxFee, formatToken, formatUnitsGrouped } from "./format.js";
+import { WEI_PER_LUX, amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatMaxFee, formatToken, formatUnitsGrouped } from "./format.js";
 import { HYPERLANE_GAS, U64_MAX, duskRecipientHash } from "./hyperlane.js";
 import { inboundCharge, sendToDusk } from "./hyperlane-evm.js";
 import { approveRequest, claimRequest, feeChanged, transferRemoteRequest } from "./hyperlane-requests.js";
@@ -109,7 +109,6 @@ import {
 } from "./views.js";
 import { NOT_TRANSACTION_ID } from "./resolve.js";
 
-const WEI_PER_LUX = 1_000_000_000n;
 /** How often the card reads what Hyperlane's routes hold while a transfer to its account is on its way. */
 const ESCROW_EVERY_MS = 15_000;
 // Per visit: about two months of a sparse Dusk history, and about 25 days of
@@ -1584,23 +1583,20 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       // An approval not used up is replaced by this one, not added to.
       const replaces = needsApproval ? replacedLine(migration.allowanceWei ?? 0n, tokenName(network)) : "";
       const token = tokenName(network);
-      const gasPrice = migration.gasPriceWei ?? null;
-      const fee = (gas) => (gasPrice && gas ? gas * gasPrice : null);
-      const chain = cfg.evmNetworks[network];
       // What else each window will show is for reference; an approval's spender, which the wallet doesn't name, in full.
       const steps = [];
       if (needsApproval)
         steps.push({
           confirmLabel: `Approve ${amountText} ${token}`,
-          lines: approveLines({ amountLux: lux, cfg, fee: fee(migration.gas?.approve), network }),
+          lines: approveLines({ cfg, network }),
           ready: true,
-          spender: { address: chain.migrationContract, name: "Dusk migration contract", network },
+          spender: { address: cfg.evmNetworks[network].migrationContract, name: "Dusk migration contract", network },
           title: `Approve exactly ${amountText} ${token}`,
           walletName,
         });
       steps.push({
         confirmLabel: `Migrate ${amountText} ${token}`,
-        lines: migrateLines({ amountLux: lux, cfg, duskAccount: destination, fee: fee(migration.gas?.migrate), network }),
+        lines: migrateLines({ amountLux: lux, cfg, network }),
         ready: true,
         title: "Migrate",
         walletName,
@@ -1624,7 +1620,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         steps: [
           {
             confirmLabel: `Send ${amountText} DUSK`,
-            lines: withdrawLines({ amountLux: lux, cfg, duskAccount: destination, fee: quote.evmFeeWei ?? null }),
+            lines: withdrawLines({ cfg }),
             ready: true,
             title: `Send on ${from}`,
             walletName,
@@ -1658,7 +1654,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         const lines =
           route.mode === "duskevm-deposit"
             ? await duskCallLines({ ...request, chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), note: "The DuskEVM bridge contract on Dusk." })
-            : duskTransferLines({ amountLux: request.amountLux, chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), gas: request.gas, memo: request.memo, to: request.to });
+            : duskTransferLines({ chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), to: request.to });
         return { lines, request };
       },
       ({ lines, request }) => {

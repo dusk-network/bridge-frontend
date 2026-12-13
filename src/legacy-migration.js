@@ -1,7 +1,8 @@
 import { erc20Abi } from "@dusk/evm-sdk";
-import { createPublicClient, formatUnits, http, parseAbi, parseUnits } from "viem";
+import { createPublicClient, http, parseAbi, parseUnits } from "viem";
 
 import { ensureEvmChain, getEvmClients, reviewedEvmAccount } from "./evm-wallet.js";
+import { WEI_PER_LUX } from "./format.js";
 import { normalizeDuskAddress, normalizeEvmAddress } from "./validation.js";
 
 /** The migration contracts' one function, the same on Ethereum and BNB Smart Chain. */
@@ -9,22 +10,13 @@ export const MIGRATION_ABI = parseAbi(["function migrate(uint256 amount, string 
 
 export function parseMigrationAmount(amount) {
   const value = parseUnits(String(amount).trim(), 18);
-  if (value < 1_000_000_000n)
+  if (value < WEI_PER_LUX)
     throw new Error("The migration minimum is 0.000000001 DUSK.");
-  if (value % 1_000_000_000n !== 0n) {
+  if (value % WEI_PER_LUX !== 0n) {
     throw new Error(
       "Use at most 9 decimal places; smaller fractions are rounded down by the migration contract.",
     );
   }
-  return value;
-}
-
-export function assertMigrationBalance(balance, amount) {
-  const value = parseMigrationAmount(amount);
-  if (BigInt(balance) < value)
-    throw new Error(
-      `Insufficient DUSK token balance: ${formatUnits(balance, 18)} available, ${formatUnits(value, 18)} required.`,
-    );
   return value;
 }
 
