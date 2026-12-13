@@ -13,57 +13,44 @@ import { webStorageAllowed } from "./page-storage.js";
 // is read from the deployment's own node (see dusk-node.js).
 let wallet;
 
-function webWalletProvider({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
-  const url = connectUrl !== undefined ? connectUrl : config.dusk.webWalletConnectUrl;
-  const allowHttp = allowLocalHttp !== undefined ? allowLocalHttp : config.dusk.webWalletAllowLocalHttp;
-  if (!url || typeof globalThis.window === "undefined") return null;
+function webWalletProvider({
+  allowLocalHttp = config.dusk.webWalletAllowLocalHttp,
+  connectUrl = config.dusk.webWalletConnectUrl,
+  onPopupBlocked,
+}) {
+  if (!connectUrl || !globalThis.window) return null;
   try {
-    return createWebPopupProviderDetail({
-      allowLocalHttp: Boolean(allowHttp),
-      connectUrl: url,
-      ...(typeof onPopupBlocked === "function" ? { onPopupBlocked } : {}),
-    });
+    return createWebPopupProviderDetail({ allowLocalHttp, connectUrl, onPopupBlocked });
   } catch {
     return null;
   }
 }
 
-export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopupBlocked } = {}) {
+export async function createDuskConnection(options = {}) {
   // Dusk Connect remembers the wallet last used in Web Storage, and can't
   // start where the browser denies it: there, it isn't asked to.
   if (!wallet) {
-    const webWallet = webWalletProvider({ allowLocalHttp, connectUrl, onPopupBlocked });
+    const webWallet = webWalletProvider(options);
     wallet = createDuskWallet({
       ...(webStorageAllowed() ? {} : { storageKey: null }),
       ...(webWallet ? { providers: [webWallet] } : {}),
     });
   }
-  await Promise.resolve();
   return {
     get choices() {
       const installed = wallet.state.providers;
       const open = !wallet.provider || (installed.length > 1 && wallet.state.session.status === "disconnected");
-      return open
-        ? installed.map(({ name, rdns, transport, uuid }) => ({
-            id: uuid,
-            name,
-            rdns,
-            transport,
-          }))
-        : [];
+      return open ? installed.map(({ name, rdns, transport, uuid }) => ({ id: uuid, name, rdns, transport })) : [];
     },
     get preferredMissing() {
       return Boolean(wallet.state.preferredProviderMissing);
     },
     /** Connects, with the wallet chosen (`id`) where there was a choice. */
-    async connect(id) {
-      return wallet.connect(id ? { providerId: id } : {});
-    },
+    connect: (id) => wallet.connect(id ? { providerId: id } : {}),
     disconnect: () => wallet.disconnect(),
     get isWebPopup() {
       return isWebPopupProvider(wallet?.provider);
     },
-    prepareGesture: (options) => prepareDuskGesture(options),
     get state() {
       return wallet.state;
     },
@@ -72,24 +59,9 @@ export async function createDuskConnection({ allowLocalHttp, connectUrl, onPopup
   };
 }
 
-/**
- * Prepares a gesture-gated provider (such as Dusk Web Wallet or a future mobile
- * wallet transport) synchronously inside a user click/tap handler before
- * async pre-flight awaits or multi-step flows, preserving transient activation
- * on Safari/iOS. No-ops for browser extensions.
- */
+/** Prepare the selected wallet synchronously, before any awaits consume the user's activation on Safari/iOS. */
 export function prepareDuskGesture({ expected, keepOpenForFlow = false, providerId } = {}) {
-  if (!wallet) return false;
-  const options = {
-    keepOpenForFlow,
-    ...(expected ? { expected } : {}),
-  };
-  if (typeof wallet.prepareProviderGesture === "function") {
-    return wallet.prepareProviderGesture(providerId, options);
-  }
-  const provider = wallet.provider;
-  if (!provider || !isWebPopupProvider(provider)) return false;
-  return provider.prepareFromGesture(options);
+  return wallet?.prepareProviderGesture?.(providerId, { keepOpenForFlow, ...(expected ? { expected } : {}) }) ?? false;
 }
 
 /** Whether the user dismissed Bridge's blocked-popup recovery sheet before Dusk Wallet opened. */
@@ -167,33 +139,26 @@ export const DUSK_ACCOUNT_CHANGED = "Dusk Wallet switched to another account, so
  * where it throws.
  */
 async function withDuskSession(operation, reviewed, beforeSend = () => {}, chainId = config.dusk.chainId) {
-  const pinExpected = (account) => {
-    const expectedContext =
-      account && chainId ? { account, chainId } : account ? { account } : undefined;
-    prepareDuskGesture({
-      ...(expectedContext ? { expected: expectedContext } : {}),
-      keepOpenForFlow: true,
-    });
-  };
-  pinExpected(reviewed);
+  const context = (account) => ({ account, ...(chainId ? { chainId } : {}) });
+  const pin = (account) => prepareDuskGesture({ expected: account ? context(account) : undefined, keepOpenForFlow: true });
+  pin(reviewed);
   const { account } = await ensureDuskConnected(chainId);
-  const expected = reviewed || account;
   const moved = () => Object.assign(new Error(DUSK_ACCOUNT_CHANGED), { code: "DUSK_ACCOUNT_CHANGED" });
-  if (account !== expected) throw moved();
-  if (!reviewed) pinExpected(expected);
-  const expectedContext = { account: expected, ...(chainId ? { chainId } : {}) };
+  if (reviewed && account !== reviewed) throw moved();
+  const expected = context(account);
+  if (!reviewed) pin(account);
   try {
     beforeSend({ account });
-    return await operation(expectedContext);
+    return await operation(expected);
   } catch (error) {
     if (!isRecoverableDuskSessionError(error)) throw error;
     const current = getDuskWallet();
     await current.refresh().catch(() => {});
-    pinExpected(expected);
+    pin(account);
     await current.connect();
-    if ((await ensureDuskConnected(chainId)).account !== expected) throw moved();
-    beforeSend({ account: expected });
-    return operation(expectedContext);
+    if ((await ensureDuskConnected(chainId)).account !== account) throw moved();
+    beforeSend({ account });
+    return operation(expected);
   }
 }
 

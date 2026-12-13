@@ -72,10 +72,7 @@ const submitDuskEvmDeposit = async ({ account, ...options }) => sendDuskContract
 function fakeWallet() {
   const sent = [];
   return {
-    async connect() {},
-    async ensureChain() {
-      return { chainId: "dusk:2" };
-    },
+    async ensureChain() {},
     async refresh() {},
     async sendTransaction(params) {
       const { kind, ...rest } = params;
@@ -83,19 +80,7 @@ function fakeWallet() {
       return { hash: (kind === "contract_call" ? "c" : "d").repeat(64) };
     },
     sent,
-    state: {
-      providers: [{ name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" }],
-      selectedProvider: { name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension", uuid: "ext-1" },
-      preferredProviderMissing: false,
-      ready: true,
-      capabilities: null,
-      session: {
-        status: "connected",
-        profile: { account: "21n5ncyu", profileId: "p0" },
-        profiles: [{ account: "21n5ncyu", profileId: "p0" }],
-        network: { chainId: "dusk:2" },
-      },
-    },
+    state: { session: { status: "connected", profile: { account: "21n5ncyu" } } },
   };
 }
 

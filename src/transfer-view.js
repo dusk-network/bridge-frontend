@@ -8,7 +8,6 @@ import { claimText, evmAddressOf } from "@dusk-network/networks/duskevm";
 import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/networks/format";
 
 import { isOutcomeUnknownError, isPopupBlockedCancelledError } from "./dusk-wallet.js";
-
 import {
   clockChangeBetween,
   clockChangeNote,
@@ -94,16 +93,13 @@ export const POPUP_BLOCKED_CANCELLED = "Cancelled. Dusk Wallet wasn't opened.";
 export const POPUP_BLOCKED_ERROR =
   "Your browser blocked the Dusk Wallet window. Allow popups for this site, or open this page in Safari or Chrome.";
 
-/** Whether the user dismissed Bridge's blocked-popup recovery sheet before Dusk Wallet opened. */
-export const popupBlockedCancelled = isPopupBlockedCancelledError;
-
 /** Whether the wallet's user rejected the request (4001), however the wallet wrapped it. */
 export const walletCancelled = (error) =>
   [error?.code, error?.cause?.code, error?.cause?.cause?.code].includes(4001) || error?.name === "UserRejectedRequestError";
 
 /** What a proof or claim that wasn't sent keeps on its transfer: that you cancelled it, or why it failed. */
 export const actionErrorOf = (error) =>
-  popupBlockedCancelled(error)
+  isPopupBlockedCancelledError(error)
     ? POPUP_BLOCKED_CANCELLED
     : walletCancelled(error)
       ? WALLET_CANCELLED
@@ -127,7 +123,7 @@ export function duskWalletChanged(error) {
 export function friendlyWalletError(error, wallet = "dusk") {
   const codes = [error?.code, error?.cause?.code, error?.cause?.cause?.code];
   const name = wallet === "evm" ? "EVM wallet" : "Dusk wallet";
-  if (wallet === "dusk" && popupBlockedCancelled(error)) return POPUP_BLOCKED_CANCELLED;
+  if (wallet === "dusk" && isPopupBlockedCancelledError(error)) return POPUP_BLOCKED_CANCELLED;
   if (walletCancelled(error)) return WALLET_CANCELLED;
   if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
   if (wallet === "dusk" && error?.data?.reason === "popup_blocked") return POPUP_BLOCKED_ERROR;

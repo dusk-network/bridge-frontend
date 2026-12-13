@@ -22,7 +22,7 @@ import { createDiscoveryRuns } from "./discovery-runs.js";
 import { depositRequest } from "./dusk-deposit.js";
 import { confirmedOnDusk } from "./dusk-node.js";
 import { createDuskAdded, createDuskOffer } from "./dusk-offer.js";
-import { createDuskConnection, disconnectDusk, ensureDuskConnected, isOutcomeUnknownError, prepareDuskGesture, sendDuskContractCall, sendDuskTransfer } from "./dusk-wallet.js";
+import { createDuskConnection, disconnectDusk, ensureDuskConnected, isOutcomeUnknownError, isPopupBlockedCancelledError, prepareDuskGesture, sendDuskContractCall, sendDuskTransfer } from "./dusk-wallet.js";
 import { duskEvmNetwork, submitDuskEvmWithdrawal } from "./duskevm-withdrawal.js";
 import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvmState, initializeEvmWallet, subscribeEvmWallet } from "./evm-wallet.js";
 import { fitAmounts } from "./fit.js";
@@ -81,7 +81,6 @@ import {
   friendlyWalletError,
   heldInEscrow,
   html,
-  popupBlockedCancelled,
   privacyLine,
   proverMismatch,
   short,
@@ -143,7 +142,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   const state = {
     activity: readActivity(),
     dusk: null,
-    duskState: { providers: [], selectedProvider: null, preferredProviderMissing: false, session: { status: "disconnected" }, ready: false, capabilities: null },
+    duskState: { providers: [], session: { status: "disconnected" } },
     evmState: getEvmState(),
     form: null,
     lookup: { busy: false, error: "", query: "" },
@@ -160,12 +159,11 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     watching: readWatched(cfg.profile),
   };
   const duskState = () => state.dusk?.state ?? state.duskState;
-  const duskProfile = (st = duskState()) => (st?.session?.status === "connected" ? st.session.profile : null);
-  const duskChainId = (st = duskState()) =>
-    st?.session?.status === "disconnected" ? null : st?.session?.network?.chainId ?? null;
+  const duskProfile = ({ session } = duskState()) => (session.status === "connected" ? session.profile : null);
+  const duskChainId = () => duskState().session.network?.chainId;
   let duskInitDone = false;
   let duskInitPromise = null;
-  const duskAvailable = () => (duskState().providers?.length ?? 0) > 0 || Boolean(!duskInitDone && cfg.dusk.webWalletConnectUrl);
+  const duskAvailable = () => duskState().providers.length > 0 || Boolean(!duskInitDone && cfg.dusk.webWalletConnectUrl);
   const duskAccount = () => duskProfile()?.account ?? "";
   // The Dusk account My transfers lists: the connected one, or else the followed one.
   const listedDusk = () => duskAccount() || state.watching?.account || "";
@@ -269,8 +267,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   const slot = (name) => root.querySelector(`[data-slot="${name}"]`);
   const dialog = slot("sheet");
   let sheetOpener = null;
-  let sheetOpenerSelector = "";
-  let sheetOpenerSlot = "";
 
   function announce(text) {
     const live = slot("live");
@@ -304,53 +300,10 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     return transfersModel(entries, { account: duskAccount(), accounts: accounts(), cfg, name: duskName(), owner: listedDusk(), routeOf, submitter: proofSubmitterFor(duskAccount()), timing: timing() });
   }
 
-  function headerVm() {
-    const other = cfg.profile === "testnet" ? "mainnet" : "testnet";
-    const page = state.page.page;
-    return {
-      badge: names.badge,
-      dusk: duskVm(),
-      evm: evmVm(),
-      isTestnet: cfg.profile === "testnet",
-      needsCount: transfersVm().needs,
-      otherName: other === "mainnet" ? "Mainnet" : "Testnet",
-      otherSite: cfg.links.sites[other],
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // Rendering
-  // -------------------------------------------------------------------------
-
-  let drawnStrip = "";
-  let drawnHeader = "";
-  let drawnFooter = "";
-  function renderChrome() {
-    const vm = headerVm();
-    const nextStrip = strip(vm);
-    if (nextStrip !== drawnStrip || !slot("strip").childElementCount) {
-      drawnStrip = nextStrip;
-      slot("strip").innerHTML = nextStrip;
-    }
-    const nextHeader = header(vm);
-    if (nextHeader !== drawnHeader || !slot("header").childElementCount) {
-      const active = globalThis.document?.activeElement;
-      const keepHeader = active && slot("header").contains(active) ? controlSelector(active) : "";
-      const wasDuskHeader = keepHeader === '[data-action="connect-dusk"]' || keepHeader === '[data-action="open-dusk"]';
-      drawnHeader = nextHeader;
-      slot("header").innerHTML = nextHeader;
-      if (keepHeader) {
-        const matches = slot("header").querySelectorAll(keepHeader);
-        const again =
-          matches.length === 1
-            ? matches[0]
-            : wasDuskHeader
-              ? slot("header").querySelector('[data-action="open-dusk"], [data-action="connect-dusk"]')
-              : null;
-        again?.focus({ preventScroll: true });
-      }
-    }
-    const nextFooter = footer({
+  // The strip and footer depend only on this deployment. Leave their links and focus in place.
+  function renderLayout() {
+    slot("strip").innerHTML = strip({ isTestnet: cfg.profile === "testnet", otherSite: cfg.links.sites.mainnet });
+    slot("footer").innerHTML = footer({
       links: {
         // The guide for this network's main route: migration on Mainnet, DuskEVM on Testnet.
         docs: cfg.profile === "testnet" && cfg.duskEvm.enabled ? cfg.links.docs.duskEvm : cfg.links.docs.migration,
@@ -360,13 +313,30 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       },
       officialSite: cfg.links.sites[cfg.profile],
     });
-    if (nextFooter !== drawnFooter || !slot("footer").childElementCount) {
-      drawnFooter = nextFooter;
-      slot("footer").innerHTML = nextFooter;
-    }
   }
 
-  /** Re-renders the page, keeping focus and the caret where they were. */
+  const duskButton = () => slot("header").querySelector('[data-action="open-dusk"], [data-action="connect-dusk"]');
+
+  // A repeated action might belong to another transfer. Restore only an unambiguous match.
+  function uniqueControl(region, selector) {
+    const matches = selector && region?.querySelectorAll(selector);
+    return matches?.length === 1 ? matches[0] : null;
+  }
+
+  let drawnHeader = "";
+  function renderChrome() {
+    const next = header({ badge: names.badge, dusk: duskVm(), evm: evmVm(), isTestnet: cfg.profile === "testnet" });
+    if (next === drawnHeader) return;
+    const region = slot("header");
+    const active = globalThis.document?.activeElement;
+    const keep = active && region.contains(active) ? controlSelector(active) : "";
+    const wasDusk = keep && active === duskButton();
+    drawnHeader = next;
+    region.innerHTML = next;
+    const again = uniqueControl(region, keep) ?? (wasDusk ? duskButton() : null);
+    again?.focus({ preventScroll: true });
+  }
+
   // An address field grows to show the whole address: its end is what people compare.
   function fitHeight(field) {
     field.style.height = "auto";
@@ -383,6 +353,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       .join("");
   }
 
+  /** Re-renders the page, keeping focus and the caret where they were. */
   let drawn = "";
   function renderMain({ focus = false } = {}) {
     const next = pageHtml();
@@ -396,27 +367,15 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     slot("main").innerHTML = next;
     for (const field of slot("main").querySelectorAll(".wrap-input")) fitHeight(field);
     fitAmounts(slot("main"));
-    let restored = false;
-    if (keep) {
-      // Only the same control: another with the same action could do something else.
-      const matches = slot("main").querySelectorAll(keep.selector);
-      const again = matches.length === 1 ? matches[0] : null;
-      if (again) {
-        // Where it is: the page stays where it was scrolled to.
-        again.focus({ preventScroll: true });
-        restored = true;
-        try {
-          if (keep.start !== null && keep.start !== undefined) again.setSelectionRange(keep.start, keep.end);
-        } catch {}
-      }
-    }
-    if (!restored && focus) {
-      const heading = state.page.page === "transfer" ? slot("main").querySelector("h1") : null;
-      const target = heading ?? slot("main").querySelector("#main");
-      if (target) {
-        if (target === heading && !heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
-        target.focus({ preventScroll: false });
-      }
+    const again = keep && uniqueControl(slot("main"), keep.selector);
+    if (again) {
+      again.focus({ preventScroll: true });
+      try {
+        if (keep.start !== null && keep.start !== undefined) again.setSelectionRange(keep.start, keep.end);
+      } catch {}
+    } else if (focus) {
+      const main = slot("main");
+      (main.querySelector("#receipt-title") ?? main.querySelector("#main"))?.focus({ preventScroll: false });
     }
   }
 
@@ -894,8 +853,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       // writes them back, or an amount fit.js drew smaller.
       const selector = region.contains(active) ? controlSelector(active) : "";
       region.innerHTML = markup;
-      const again = selector ? region.querySelectorAll(selector) : [];
-      if (again.length === 1) again[0].focus({ preventScroll: true });
+      uniqueControl(region, selector)?.focus({ preventScroll: true });
     }
     main.querySelector('[data-region="receive"]')?.classList.toggle("empty", !vm.receive);
     const error = main.querySelector("#amount-error");
@@ -1280,23 +1238,17 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   // Sheets
   // -------------------------------------------------------------------------
 
-  function restoreSheetFocus() {
-    const findInSlot = (name, sel) => {
-      if (!name || !sel) return null;
-      const matches = slot(name)?.querySelectorAll?.(sel);
-      return matches?.length === 1 ? matches[0] : null;
-    };
-    const wasDuskOpener = sheetOpenerSelector === '[data-action="open-dusk"]' || sheetOpenerSelector === '[data-action="connect-dusk"]';
-    const target =
-      (sheetOpener?.isConnected ? sheetOpener : null) ??
-      findInSlot(sheetOpenerSlot, sheetOpenerSelector) ??
-      (wasDuskOpener ? slot("header").querySelector('[data-action="open-dusk"], [data-action="connect-dusk"]') : null) ??
-      slot("header").querySelector('[data-action="open-dusk"], [data-action="connect-dusk"]') ??
-      slot("main").querySelector("#main");
-    target?.focus?.({ preventScroll: true });
+  function dismissDialog() {
+    state.sheet = null;
+    if (dialog.open) dialog.close?.();
+    dialog.removeAttribute("open");
+    dialog.innerHTML = "";
+    dialog.className = "sheet";
+    const target = sheetOpener?.element?.isConnected
+      ? sheetOpener.element
+      : uniqueControl(sheetOpener?.region, sheetOpener?.selector) ?? duskButton() ?? slot("main").querySelector("#main");
+    target?.focus({ preventScroll: true });
     sheetOpener = null;
-    sheetOpenerSelector = "";
-    sheetOpenerSlot = "";
   }
 
   function openSheet(kind, opener) {
@@ -1305,22 +1257,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       globalThis.history?.pushState?.({ reviewSheet: true }, "");
     }
     state.sheet = kind;
-    if (kind !== "popup-blocked" || (!sheetOpener && !sheetOpenerSelector)) {
+    if (kind !== "popup-blocked" || !sheetOpener) {
       const active = globalThis.document?.activeElement;
-      const connectedOpener = opener?.isConnected ? opener : null;
-      const connectedActive = active && active !== globalThis.document?.body && active.isConnected ? active : null;
-      sheetOpener =
-        connectedOpener ??
-        connectedActive ??
-        slot("header").querySelector('[data-action="open-dusk"], [data-action="connect-dusk"]');
-      sheetOpenerSelector = controlSelector(sheetOpener);
-      sheetOpenerSlot = sheetOpener
-        ? slot("header").contains(sheetOpener)
-          ? "header"
-          : slot("main").contains(sheetOpener)
-            ? "main"
-            : ""
-        : "";
+      const focused = active?.isConnected && active !== globalThis.document.body ? active : null;
+      const element = opener?.isConnected ? opener : focused ?? duskButton();
+      const region = element && [slot("header"), slot("main")].find((item) => item.contains(element));
+      sheetOpener = { element, region, selector: controlSelector(element) };
     }
     renderSheet();
     if (!dialog.open) {
@@ -1339,12 +1281,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   /** Closed by hand: the review's step in the history goes too. */
   function closeByPerson() {
-    if (state.sheet === "popup-blocked" && state.popupBlocked) {
-      state.popupBlocked.finish(null);
-      return;
-    }
+    const removeReview = state.sheet !== "popup-blocked" && globalThis.history?.state?.reviewSheet;
     closeSheet();
-    if (globalThis.history?.state?.reviewSheet) globalThis.history.back();
+    if (removeReview) globalThis.history.back();
   }
 
   function closeSheet() {
@@ -1353,13 +1292,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       return;
     }
     if (reviews.current?.busy) return;
-    state.sheet = null;
     reviews.end();
-    if (dialog.open) dialog.close?.();
-    dialog.removeAttribute("open");
-    dialog.innerHTML = "";
-    dialog.className = "sheet";
-    restoreSheetFocus();
+    dismissDialog();
   }
 
   /**
@@ -1371,7 +1305,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (ctx?.signal?.aborted) return Promise.resolve(null);
     return new Promise((resolve) => {
       const prevSheet = state.sheet === "popup-blocked" ? state.popupBlocked?.prevSheet ?? null : state.sheet;
-      const subtitle = state.popupBlockedSubtitle || "Your browser blocked the Dusk Wallet window.";
+      const subtitle = state.popupBlockedSubtitle || undefined;
       state.popupBlockedSubtitle = "";
       let settled = false;
       const finish = (win) => {
@@ -1388,12 +1322,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
             first.focus();
           }
         } else if (state.sheet === "popup-blocked") {
-          state.sheet = null;
-          if (dialog.open) dialog.close?.();
-          dialog.removeAttribute("open");
-          dialog.innerHTML = "";
-          dialog.className = "sheet";
-          restoreSheetFocus();
+          dismissDialog();
         }
         resolve(win);
       };
@@ -1410,7 +1339,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const selector = keepInDialog ? controlSelector(active) : "";
     if (state.sheet === "popup-blocked" && state.popupBlocked) {
       dialog.className = "sheet narrow";
-      dialog.innerHTML = popupBlockedSheet({ error: state.popupBlocked.error, subtitle: state.popupBlocked.subtitle });
+      dialog.innerHTML = popupBlockedSheet(state.popupBlocked);
     } else if (state.sheet === "contracts") {
       dialog.className = "sheet wide";
       dialog.innerHTML = contractsSheet({
@@ -1445,11 +1374,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     }
     fitAmounts(dialog);
     if (keepInDialog) {
-      const matches = selector ? dialog.querySelectorAll(selector) : [];
-      const again =
-        matches.length === 1 && !matches[0].disabled
-          ? matches[0]
-          : dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
+      const match = uniqueControl(dialog, selector);
+      const again = match && !match.disabled ? match : dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
       if (again) {
         if (again.tagName === "H2" && !again.hasAttribute("tabindex")) again.setAttribute("tabindex", "-1");
         again.focus({ preventScroll: true });
@@ -1483,7 +1409,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
    * where it did: why, as the card says it.
    */
   function reviewOutdated(review, signer = signerNow(review?.signer?.wallet)) {
-    if (!review) return "";
+    // A wallet change must never hide an uncertain send behind a request to review again.
+    if (!review || review.outcomeUnknown) return "";
     if (!sameSigner(review, signer)) return REVIEW_CLOSED[review.signer.wallet];
     const route = routeOf(review.routeId);
     if (review.kind !== "send" || !route || !state.form || destinationFor(route) === review.paysTo) return "";
@@ -1500,8 +1427,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
    */
   function closeOutdatedReview() {
     const review = reviews.current;
-    // Never auto-close a review whose send outcome is unknown: keep the check-activity/explorer warning visible.
-    if (review?.outcomeUnknown) return;
     const why = state.sheet === "review" && !review?.busy ? reviewOutdated(review) : "";
     if (why) closeReview(why);
   }
@@ -1526,9 +1451,14 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (why) throw Object.assign(new Error(why), { code: "REVIEW_OUTDATED" });
   };
 
+  const duskSendOptions = (review) => ({
+    account: review.signer?.account,
+    beforeSend: unchanged(review),
+    chainId: cfg.dusk.chainId,
+  });
+
   /** A step that ended without sending, where its review would send something else now: it closes, saying why. */
   function endIfOutdated(review) {
-    if (review?.outcomeUnknown) return false;
     const why = reviews.current === review ? reviewOutdated(review) : "";
     if (!why) return false;
     review.busy = false;
@@ -1543,6 +1473,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   function reviewVm() {
     const review = reviews.current;
     const route = routeOf(review.routeId);
+    const receipt = review.outcomeUnknown && review.entryId && state.activity.find((item) => item.id === review.entryId);
     const walletName = route.signer === "dusk" || !evmStep(review) ? "Dusk Wallet" : evmWalletName(state.evmState);
     const step = review.steps[review.current];
     // On another chain, it's asked for first, as the card does: no step of the transfer.
@@ -1562,11 +1493,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       notes: review.notes ?? [],
       outcomeHash: review.outcomeHash ?? "",
       outcomeHref: review.outcomeHash ? explorerTxUrl(cfg, "dusk", review.outcomeHash) : "",
-      outcomeReceiptHref: (() => {
-        if (!review.entryId) return "";
-        const entry = state.activity.find((item) => item.id === review.entryId);
-        return entry?.hash ? transferHref(entry.hash) : "";
-      })(),
+      outcomeReceiptHref: receipt?.hash ? transferHref(receipt.hash) : "",
       outcomeUnknown: Boolean(review.outcomeUnknown),
       warnings: review.warnings ?? [],
       privacy: review.privacy,
@@ -2109,7 +2036,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           reviews.stepShown();
           return;
         }
-        review.approvalHash = (await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId })).hash;
+        review.approvalHash = (await sendDuskContractCall(review.request, duskSendOptions(review))).hash;
       }
       review.busyLabel = "Confirming…";
       renderSheet();
@@ -2155,7 +2082,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       return;
     }
     const scanFrom = await headBlock(route.to.id);
-    const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
+    const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
     sent({
       amountLux: review.amountLux.toString(),
       approvalFeeLux: review.approvalHash ? review.approvalFeeLux : undefined,
@@ -2262,22 +2189,11 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       return;
     }
     const route = routeOf(review.routeId);
-    const currentStep = review.steps?.[review.current];
-    const waitsExistingApproval = route?.mode === "hyperlane" && currentStep?.kind === "approve" && Boolean(review.approvalHash);
-    const duskSignedStep =
-      !waitsExistingApproval &&
-      (review.kind === "claim" ||
-        review.kind === "prove" ||
-        review.kind === "finalize" ||
-        (review.kind === "send" && route?.signer === "dusk"));
-    // Preserve transient user activation on Safari/iOS before any async pre-flight awaits
-    // (headBlock, recheckApproval, recheckClaim, wallet refresh) and pin expected context.
-    if (duskSignedStep) {
+    const approving = review.steps[review.current]?.kind === "approve";
+    // Preserve activation before preflight awaits. An approval already sent only waits for confirmation.
+    if (review.signer?.wallet === "dusk" && !(approving && review.approvalHash)) {
       prepareDuskGesture({
-        expected: {
-          chainId: cfg.dusk.chainId,
-          ...(review.signer?.account ? { account: review.signer.account } : {}),
-        },
+        expected: { account: review.signer.account, chainId: cfg.dusk.chainId },
         keepOpenForFlow: true,
       });
     }
@@ -2322,7 +2238,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           reviews.stepShown();
           return;
         }
-        const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
+        const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
         review.busy = false;
         closeSheet();
         claimWatch.sent(claimKey(review.routeId, review.claimFor), hash);
@@ -2337,7 +2253,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       }
       if (route.mode === "hyperlane") return await confirmHyperlane(review, route);
       if (review.kind === "prove" || review.kind === "finalize") {
-        const { hash } = await sendDuskContractCall(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
+        const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
         const entry = state.activity.find((item) => item.id === review.entryId);
         // Recorded for the account the review was for, which signed it.
         setActivity(updateActivity(review.entryId, sentActionPatch(review, hash, proofSubmitterFor)));
@@ -2414,7 +2330,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       const scanFrom = await headBlock(route.mode === "duskevm-deposit" ? "dusk-evm" : route.to.id);
       // The reviewed request, as the account it was reviewed for.
       const send = route.mode === "duskevm-deposit" ? sendDuskContractCall : sendDuskTransfer;
-      const { hash } = await send(review.request, { account: review.signer?.account, beforeSend: unchanged(review), chainId: cfg.dusk.chainId });
+      const { hash } = await send(review.request, duskSendOptions(review));
       return sent({
         amountLux: review.amountLux.toString(),
         destination: review.destination,
@@ -2426,35 +2342,30 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       });
     } catch (error) {
       if (reviews.current === review) {
-        const unknownOutcome = isOutcomeUnknownError(error);
-        if (unknownOutcome) {
+        const existingEntry = review.entryId;
+        if (isOutcomeUnknownError(error)) {
           review.outcomeUnknown = true;
-          const rawHash = error?.data?.hash ?? error?.cause?.data?.hash ?? "";
-          const unknownHash =
-            canonicalHash(rawHash) ?? (/^[0-9a-f]{64}$/i.test(String(rawHash)) ? String(rawHash).toLowerCase() : "");
-          if (unknownHash) {
-            review.outcomeHash = unknownHash;
-            if (review.kind === "send" && review.steps?.[review.current]?.kind !== "approve" && !review.entryId && review.amountLux != null) {
-              const sender = review.signer?.account || duskAccount();
-              addEntry({
-                actionError: actionErrorOf(error),
-                amountLux: review.amountLux.toString(),
-                destination: review.destination,
-                hash: unknownHash,
-                parties: [sender, review.destination].filter(Boolean),
-                routeId: route.id,
-                sender,
-                sentHere: true,
-                status: "pending",
-              });
-              review.entryId = entryId(route.id, unknownHash);
-            }
+          const hash = canonicalHash(error.data?.hash ?? error.cause?.data?.hash);
+          review.outcomeHash = hash;
+          // A proof or claim belongs to its original receipt. An approval isn't a transfer.
+          if (hash && review.kind === "send" && !approving && !existingEntry && review.amountLux != null) {
+            const sender = review.signer?.account || duskAccount();
+            review.entryId = addEntry({
+              actionError: actionErrorOf(error),
+              amountLux: review.amountLux.toString(),
+              destination: review.destination,
+              hash,
+              parties: [sender, review.destination].filter(Boolean),
+              routeId: route.id,
+              sender,
+              sentHere: true,
+              status: "pending",
+            });
           }
         }
         // Stopped before the wallet was asked, or refused as it went, once a
         // switch changed what it would send: it closes, saying why.
-        // Never hide an unknown send outcome behind a "review again" close.
-        const why = unknownOutcome ? "" : error?.code === "REVIEW_OUTDATED" ? error.message : reviewOutdated(review);
+        const why = review.outcomeUnknown ? "" : error?.code === "REVIEW_OUTDATED" ? error.message : reviewOutdated(review);
         if (why) {
           review.busy = false;
           closeReview(why);
@@ -2462,17 +2373,17 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           return;
         }
         // Why, on the review and in the live region: a cancel is heard as a cancel.
-        notSent(review, error, { announce, wallet: evmStep(review) && route.signer === "evm" ? "evm" : "dusk" });
-        if (review.entryId) {
+        notSent(review, error, { announce, wallet: review.signer.wallet });
+        if (existingEntry) {
           // Kept on the transfer: its receipt says so behind the sheet, grey when you cancelled.
-          setActivity(updateActivity(review.entryId, { actionError: actionErrorOf(error) }));
+          setActivity(updateActivity(existingEntry, { actionError: actionErrorOf(error) }));
           if (state.page.page === "transfer") renderMain();
         }
         renderSheet();
       }
     } finally {
       // A step that ended without sending, shown again as a fee changed: closed too, once a switch outdated it.
-      if (reviews.current === review && !review.busy && !review.outcomeUnknown) endIfOutdated(review);
+      if (reviews.current === review && !review.busy) endIfOutdated(review);
     }
   }
 
@@ -2522,7 +2433,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   // Wallets
   // -------------------------------------------------------------------------
 
-  async function connectDusk(opener, from = newAttempt(), providerId = "") {
+  async function connectDusk(opener, from = newAttempt(), providerId) {
     try {
       if (!state.dusk && duskInitPromise) await duskInitPromise;
       if (!state.dusk) return;
@@ -2531,8 +2442,8 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         openSheet("wallets", opener);
         return;
       }
-      prepareDuskGesture({ keepOpenForFlow: false, ...(providerId ? { providerId } : {}) });
-      await state.dusk.connect(providerId || undefined);
+      prepareDuskGesture({ providerId });
+      await state.dusk.connect(providerId);
       forgetConnectRefusal();
       if (duskAccount()) {
         announce("Dusk Wallet connected.");
@@ -2544,11 +2455,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     } catch (error) {
       showError(connectError(error, "dusk"), from);
     }
-  }
-
-  async function chooseDusk(id) {
-    closeSheet();
-    return connectDusk(null, newAttempt(), id);
   }
 
   async function connectEvm() {
@@ -2604,7 +2510,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   /** Why connecting a wallet didn't: nothing was being sent. */
   const connectError = (error, wallet) =>
-    wallet === "dusk" && popupBlockedCancelled(error)
+    wallet === "dusk" && isPopupBlockedCancelledError(error)
       ? POPUP_BLOCKED_CANCELLED
       : walletCancelled(error)
         ? CONNECT_CANCELLED
@@ -2902,13 +2808,16 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       "escrow-claim": () => openClaimReview(target),
       // Not in the moment the review or its next step comes up (review-session.js).
       confirm: () => (reviews.confirmable ? confirmReview() : undefined),
-      "choose-dusk": () => chooseDusk(target.dataset.wallet),
+      "choose-dusk": () => {
+        closeSheet();
+        return connectDusk(null, newAttempt(), target.dataset.wallet);
+      },
       // The connected Dusk Wallet: another profile, or none.
       "open-dusk": () => openSheet("dusk", target),
       "dusk-disconnect": async () => {
         closeSheet();
         const from = newAttempt();
-        prepareDuskGesture({ keepOpenForFlow: false });
+        prepareDuskGesture();
         const failed = await disconnectDusk(state.dusk, { cancelled: POPUP_BLOCKED_CANCELLED });
         if (failed) return showError(failed, from);
         announce("Dusk Wallet is disconnected.");
@@ -2920,13 +2829,13 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         // The wallet asks which profile again once this page let go of this one, and only then.
         const providerId = state.dusk?.state?.selectedProvider?.uuid ?? "";
         const webPopup = Boolean(state.dusk?.isWebPopup);
-        prepareDuskGesture({ keepOpenForFlow: false });
+        prepareDuskGesture();
         const failed = await disconnectDusk(state.dusk, { cancelled: POPUP_BLOCKED_CANCELLED });
         if (failed) return showError(failed, from);
         if (webPopup) state.popupBlockedSubtitle = "Dusk Wallet disconnected. Press below to choose another profile.";
         try {
-          const sameStillPresent = Boolean(providerId && state.dusk?.choices?.some((choice) => choice.id === providerId));
-          await connectDusk(null, from, sameStillPresent ? providerId : "");
+          const same = state.dusk.choices.find((choice) => choice.id === providerId);
+          await connectDusk(null, from, same?.id);
         } finally {
           state.popupBlockedSubtitle = "";
         }
@@ -3141,6 +3050,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       globalThis.addEventListener?.("focus", arrivals.seen);
       globalThis.document?.addEventListener("visibilitychange", arrivals.seen);
       if (isCardPage()) ensureCard();
+      renderLayout();
       render();
       for (const entry of state.activity) if (entry.status === "pending" || !entry.status) track(entry.id);
       // A claim a transfer says it sent before this page loaded: no other is offered until it settles.
@@ -3168,7 +3078,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         const nextAccount = duskProfile(next)?.account ?? null;
         const changed = nextAccount !== previous;
         // No profile before and none now is no change.
-        if (nextAccount !== previous) walletMoved();
+        if (changed) walletMoved();
         state.duskState = next;
         if (changed && duskAccount()) forgetConnectRefusal();
         lookUpName(duskAccount());

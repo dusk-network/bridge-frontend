@@ -75,9 +75,7 @@ const statusPill = (status, word) =>
 export const messageLine = (text, { live = true } = {}) =>
   [CONNECT_CANCELLED, LATER_STEP_CANCELLED, POPUP_BLOCKED_CANCELLED, WALLET_CANCELLED, ...Object.values(REVIEW_CLOSED)].includes(text)
     ? `<p class="message"${live ? ' role="status"' : ""}>${html(text)}</p>`
-    : text === OUTCOME_UNKNOWN_ERROR
-      ? `<p class="message warn"${live ? ' role="alert"' : ""}>${html(text)}</p>`
-      : `<p class="message error"${live ? ' role="alert"' : ""}>${html(text)}</p>`;
+    : `<p class="message ${text === OUTCOME_UNKNOWN_ERROR ? "warn" : "error"}"${live ? ' role="alert"' : ""}>${html(text)}</p>`;
 
 /**
  * On a page other than the card, why a wallet's connect or disconnect, or a
@@ -802,10 +800,10 @@ export function walletsSheet(vm) {
   for (const wallet of vm.wallets) {
     if (wallet.transport) byTransport.set(wallet.transport, (byTransport.get(wallet.transport) ?? 0) + 1);
   }
-  const subtitleOf = (wallet) => {
-    const label = wallet.transport ? WALLET_TRANSPORT_LABEL[wallet.transport] : "";
-    if (!label) return wallet.rdns;
-    return (byTransport.get(wallet.transport) ?? 0) > 1 ? `${label} · ${wallet.rdns}` : label;
+  const subtitleOf = ({ rdns, transport }) => {
+    const label = WALLET_TRANSPORT_LABEL[transport];
+    if (!label) return rdns;
+    return byTransport.get(transport) > 1 ? `${label} · ${rdns}` : label;
   };
   const rows = vm.wallets
     .map(
@@ -813,8 +811,7 @@ export function walletsSheet(vm) {
         `<li><button type="button" class="netopt" data-action="choose-dusk" data-wallet="${html(wallet.id)}"><span class="av">${icon("wallet")}</span><span><span class="nm">${html(wallet.name)}</span><span class="sb">${html(subtitleOf(wallet))}</span></span>${icon("chev-r")}</button></li>`,
     )
     .join("");
-  const previousMissing = vm.preferredMissing ?? vm.wallets.length === 1;
-  return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${previousMissing ? `<p class="sub">The wallet you used here before isn't available.</p>` : ""}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
+  return `<div class="sheet-head"><div><h2 id="sheet-title">Choose a wallet</h2>${vm.preferredMissing ? `<p class="sub">The wallet you used here before isn't available.</p>` : ""}</div><button type="button" class="icon-btn round" data-action="close-sheet" aria-label="Close">${icon("close")}</button></div>
   <div class="sheet-body"><ul class="group wallets">${rows}</ul></div>`;
 }
 

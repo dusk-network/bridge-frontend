@@ -1166,8 +1166,9 @@ test("a Dusk recipient handed over in the link is shown by its account, and said
 test("with more than one Dusk wallet to choose from, each button shows its own wallet's name and ID, and chooses that wallet", () => {
   const sheet = walletsSheet({ wallets: [{ id: "a", name: "Dusk Wallet", rdns: "network.dusk.wallet" }, { id: "b<", name: "Piewallet", rdns: "com.piewallet" }] });
   // What a press chooses, read as the page's handler reads it, beside what that button shows.
-  const buttons = [...sheet.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
-  assert.deepEqual(buttons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
+  const choices = (sheet) => [...sheet.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)]
+    .map(([, id, shown]) => [decode(id), textOf(shown)]);
+  assert.deepEqual(choices(sheet), [
     ["a", "Dusk Wallet network.dusk.wallet"],
     ["b<", "Piewallet com.piewallet"],
   ]);
@@ -1182,8 +1183,7 @@ test("with more than one Dusk wallet to choose from, each button shows its own w
       { id: "mob", name: "Dusk Mobile", rdns: "network.dusk.mobile", transport: "mobile" },
     ],
   });
-  const multiButtons = [...multi.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
-  assert.deepEqual(multiButtons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
+  assert.deepEqual(choices(multi), [
     ["ext", "Dusk Wallet Browser extension"],
     ["web", "Dusk Web Wallet Web wallet"],
     ["mob", "Dusk Mobile Mobile wallet"],
@@ -1197,8 +1197,7 @@ test("with more than one Dusk wallet to choose from, each button shows its own w
       { id: "web", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web" },
     ],
   });
-  const twoExtButtons = [...twoExtensions.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
-  assert.deepEqual(twoExtButtons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
+  assert.deepEqual(choices(twoExtensions), [
     ["ext-1", "Dusk Wallet Browser extension · network.dusk.wallet"],
     ["ext-2", "Piewallet Browser extension · com.pie<wallet>"],
     ["web", "Dusk Web Wallet Web wallet"],
