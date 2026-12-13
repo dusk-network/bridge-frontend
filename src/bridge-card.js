@@ -1,18 +1,11 @@
-// The bridge card's model: which networks pair into a route, what the flip
+// The bridge card's model: which assets and networks pair into a route, what the flip
 // does, which pair the card opens with, and what its one button says. Pure:
 // the routes, the wallets and the quote come in. A paused route is listed,
 // disabled with why, and never opened unless a link names it.
 
 import { linkedRoute, routeUnits } from "./names.js";
 
-/** The card's networks, in the order its lists show them. */
-export const CARD_NETWORKS = ["ethereum", "bsc", "dusk", "dusk-evm"];
-
-/** The networks some route starts or ends on, in the card's order. */
-export function cardNetworks(routes) {
-  const present = new Set(routes.flatMap((route) => [route.from.id, route.to.id]));
-  return CARD_NETWORKS.filter((id) => present.has(id));
-}
+const CARD_NETWORKS = ["ethereum", "bsc", "dusk", "dusk-evm"];
 
 /**
  * What a route moves, as the card keeps it when its pair changes: DUSK for
@@ -34,35 +27,6 @@ export function routeBetween(routes, from, to, token = null) {
 }
 
 /**
- * Each network as a From choice: those no route starts on are disabled, and
- * those whose routes are all paused say why (`paused`).
- */
-export function fromChoices(routes, current, nameOf, paused = "Paused") {
-  return cardNetworks(routes).map((id) => {
-    const leaving = routes.filter((route) => route.from.id === id);
-    if (!leaving.length) return { disabled: "No route", id };
-    if (leaving.every((route) => route.paused) && id !== current) return { disabled: paused, id };
-    return { id, selected: id === current };
-  });
-}
-
-/**
- * Each network as a To choice from `from`: those no running route reaches are
- * disabled, with why; the one it comes from, without words (`true`), as
- * From shows it. Each names the route that moves `token` there, where one
- * does.
- */
-export function toChoices(routes, from, current, nameOf, paused = "Paused", token = null) {
-  return cardNetworks(routes).map((id) => {
-    if (id === from) return { disabled: true, id };
-    const route = routeBetween(routes, from, id, token);
-    if (!route) return { disabled: "No route", id };
-    if (route.paused && id !== current) return { disabled: paused, id };
-    return { id, route, selected: id === current };
-  });
-}
-
-/**
  * The route for a choice: the one between `from` and `to` when there is
  * one, else the first running route from `from`, which is its only one when
  * it has one; of those, one that moves `token` where one does. Null only
@@ -76,25 +40,64 @@ export function choosePair(routes, { from, to, token = null }) {
 }
 
 /**
- * The tokens the card's pair moves, each by its route, for the card's token
- * list: those that run, and the one the card is on, each once (`tokenOf`),
- * by what it sends. Two that send the same say what arrives. A pair that
- * moves one token offers no list.
+ * Each asset has a choice of networks. From keeps To when possible, while
+ * To chooses only routes from the existing source. Representations of an
+ * asset on the same network stay distinguishable by what the route moves.
  */
-export function tokenChoices(routes, route) {
-  if (!route) return [];
-  const pair = routes.filter((each) => each.from.id === route.from.id && each.to.id === route.to.id && (each.id === route.id || !each.paused));
-  const keys = [...new Set(pair.map(tokenOf))];
-  if (keys.length < 2) return [];
-  const chosen = keys.map((key) => (key === tokenOf(route) ? route : pair.find((each) => tokenOf(each) === key)));
-  const sends = (each) => routeUnits(each).send;
-  return chosen.map((each) => ({
-    id: each.id,
-    name: each.token.name,
-    ...(chosen.filter((other) => sends(other) === sends(each)).length > 1 ? { note: `Arrives as ${routeUnits(each).receive}` } : {}),
-    selected: each.id === route.id,
-    symbol: sends(each),
-  }));
+export function assetChoices(routes, current, side) {
+  if (!current) return [];
+  const from = side === "from";
+  const isCurrent = (route) => route.id === current.id;
+  const unit = (route) => routeUnits(route)[from ? "send" : "receive"];
+  const otherUnit = (route) => routeUnits(route)[from ? "receive" : "send"];
+  const reachable = routes.filter((route) => from || route.from.id === current.from.id);
+  const symbols = new Set(reachable.map((route) => route.token.symbol));
+  return [...symbols].map((symbol) => {
+    const asset = reachable.filter((route) => route.token.symbol === symbol);
+    const networks = CARD_NETWORKS.flatMap((network) => {
+      const onNetwork = asset.filter((route) => route[side].id === network);
+      const units = new Set(onNetwork.map(unit));
+      return [...units].flatMap((label) => {
+        let pair = onNetwork.filter((route) => unit(route) === label);
+        if (from) {
+          const preferred = pair.find(isCurrent) ?? choosePair(pair, { from: network, to: current.to.id, token: tokenOf(current) });
+          pair = pair.filter((route) => route.to.id === preferred.to.id);
+        }
+        const variants = new Set(pair.map(otherUnit));
+        return [...variants].map((other) => {
+          const matching = pair.filter((route) => otherUnit(route) === other);
+          const route = matching.find(isCurrent) ?? matching.find((route) => !route.paused) ?? matching[0];
+          const selected = isCurrent(route);
+          const note = [label !== symbol || units.size > 1 ? label : "", variants.size > 1 ? `${from ? "Arrives as" : "Sends"} ${other}` : ""].filter(Boolean).join(" · ");
+          return { disabled: route.paused && !selected, id: route.id, network, note, selected };
+        });
+      });
+    });
+    return { name: asset[0].token.name, networks, selected: current.token.symbol === symbol, symbol };
+  });
+}
+
+/**
+ * What a side's picker skips (`assetChoices`): its asset step where there's
+ * one asset (`onlyAsset`), and its network step where an asset has one network
+ * that runs (`onlyNetwork`). A side with one asset on one network, the
+ * route's own, has nothing to choose (`fixed`).
+ */
+export const onlyAsset = (choices) => (choices.length === 1 ? choices[0].symbol : null);
+export const onlyNetwork = (choice) => (choice?.networks.length === 1 && !choice.networks[0].disabled ? choice.networks[0].id : null);
+export const fixedSide = (choices) => choices.length === 1 && choices[0].networks.length === 1;
+
+/**
+ * How a side's asset is told from another of its name on the same network:
+ * Hyperlane's DUSK on an EVM chain, beside the DUSK Dusk's own routes move
+ * there (ERC20 DUSK on Sepolia), by its route's "Hyperlane". "" where its
+ * name says which it is.
+ */
+export function routeFamily(routes, route, side) {
+  const net = route[side];
+  if (route.mode !== "hyperlane" || net.kind !== "evm") return "";
+  const shared = routes.some((other) => other.mode !== "hyperlane" && other.token.symbol === route.token.symbol && (other.from.id === net.id || other.to.id === net.id));
+  return shared ? "Hyperlane" : "";
 }
 
 /**
@@ -146,10 +149,11 @@ export const entryRoutes = (routes, current) =>
 export const handedOverRecipient = (page, route) =>
   page?.page === "move" && page.to && route?.to.kind === "dusk" ? page.to : "";
 
-/** The way back, when the bridge runs one, for the same token where there is: what the flip button swaps to. */
+/** The running way back for the same token representation. */
 export function flipRoute(routes, route) {
-  const back = route ? routeBetween(routes, route.to.id, route.from.id, tokenOf(route)) : null;
-  return back && !back.paused ? back : null;
+  if (!route) return null;
+  const token = tokenOf(route);
+  return routes.find((back) => !back.paused && back.from.id === route.to.id && back.to.id === route.from.id && tokenOf(back) === token) ?? null;
 }
 
 /**
