@@ -9,6 +9,9 @@
 export const WITHDRAWAL_GAS_REFUSAL =
   "This withdrawal needs more gas than the wallet allows, so it wasn't sent.";
 
+/** The most a request with this gas can cost, in Lux. */
+export const maxFee = ({ limit, price }) => BigInt(limit) * BigInt(price);
+
 /**
  * Gas for the wallet: the operation's limit at the price Dusk Wallet starts
  * from, as the page last read it and quoted it (`price`), or else as the

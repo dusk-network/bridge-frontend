@@ -249,9 +249,9 @@ export const MAINNET_SITE = "https://bridge.dusk.network/";
 export const TAG_PREFIX = "bridge-v";
 
 /**
- * The ref the Deploy workflow builds a site from, which its attestation
- * names: main for testnet, the tag of the release its manifest says for
- * mainnet; null for a site it doesn't deploy.
+ * The ref the Deploy workflow builds a site from, upstream's, which its
+ * attestation names too: main for testnet, the tag of the release its
+ * manifest says for mainnet; null for a site it doesn't deploy.
  *
  * @param {string} site
  * @param {string} version The manifest's
@@ -338,14 +338,12 @@ export const UPSTREAM = `https://github.com/${REPOSITORY}.git`;
  * @returns {{ fetch: string, exact: boolean } | { local: string, exact: false } | null}
  */
 export const trustedSourceOf = (site, version, trustedRef = null) => {
-  if ((site === TESTNET_SITE || site === MAINNET_SITE) && trustedRef) {
-    throw new Error(`${site} is checked against ${UPSTREAM} alone: --trusted-ref is for other sites`);
-  }
+  const fetch = sourceRefOf(site, version);
 
-  if (site === TESTNET_SITE) return { exact: false, fetch: "refs/heads/main" };
-  if (site === MAINNET_SITE) return { exact: true, fetch: `refs/tags/${TAG_PREFIX}${version}` };
+  if (!fetch) return trustedRef ? { exact: false, local: trustedRef } : null;
+  if (trustedRef) throw new Error(`${site} is checked against ${UPSTREAM} alone: --trusted-ref is for other sites`);
 
-  return trustedRef ? { exact: false, local: trustedRef } : null;
+  return { exact: site === MAINNET_SITE, fetch };
 };
 
 /**
@@ -455,18 +453,19 @@ export const parseArgs = (args) => {
 
 // Run, not imported by the tests.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const fail = (status, ...lines) => {
+    for (const line of lines) console.error(line);
+    process.exit(status);
+  };
   let options;
 
   try {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
-    console.error(`${error.message}.`);
-    console.error("Usage: node scripts/verify-build.js <site> [--attested] [--keep] [--trusted-ref <ref>]");
-    process.exit(2);
+    fail(2, `${error.message}.`, "Usage: node scripts/verify-build.js <site> [--attested] [--keep] [--trusted-ref <ref>]");
   }
 
   const { attested, keep, site, trustedRef } = options;
-  const official = site === TESTNET_SITE || site === MAINNET_SITE;
   let manifest;
   let served;
 
@@ -474,19 +473,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     served = await fetchFrom(new URL(MANIFEST, site).href, { limit: MAX_MANIFEST });
     manifest = readManifest(served);
   } catch (error) {
-    console.error(`${site} ${error.message}.`);
-    process.exit(2);
+    fail(2, `${site} ${error.message}.`);
   }
 
-  // The manifest as it was served, which GitHub attests by its SHA-256, from
-  // the ref the Deploy workflow deploys the site from.
-  if (attested) {
-    const ref = sourceRefOf(site, manifest.version);
+  // The ref the Deploy workflow deploys the site from: none for another site.
+  const ref = sourceRefOf(site, manifest.version);
 
-    if (!ref) {
-      console.error(`${REPOSITORY}'s Deploy workflow doesn't deploy ${site}: no attestation of it can be checked.`);
-      process.exit(2);
-    }
+  // The manifest as it was served, which GitHub attests by its SHA-256.
+  if (attested) {
+    if (!ref) fail(2, `${REPOSITORY}'s Deploy workflow doesn't deploy ${site}: no attestation of it can be checked.`);
 
     const file = join(mkdtempSync(join(tmpdir(), "dusk-bridge-attested-")), MANIFEST);
 
@@ -506,8 +501,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
     if (!attestedBy) {
       for (const error of errors) process.stderr.write(error);
-      console.error(`${site}${MANIFEST} has no attestation of ${REPOSITORY}'s Deploy workflow for ${manifest.commit} from ${ref}.`);
-      process.exit(1);
+      fail(1, `${site}${MANIFEST} has no attestation of ${REPOSITORY}'s Deploy workflow for ${manifest.commit} from ${ref}.`);
     }
 
     console.log(`GitHub attests ${attestedBy}'s Deploy workflow built ${site}${MANIFEST} from ${manifest.commit}, on ${ref}.`);
@@ -527,8 +521,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
     checkSource(git, manifest.commit, source);
   } catch (error) {
-    console.error(`${error.message}.`);
-    process.exit(2);
+    fail(2, `${error.message}.`);
   }
 
   // The settings the site is built with, as its commit lists them; how this
@@ -545,10 +538,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1);
   }
 
-  if (!listed && official) {
-    console.error(`deployments.json at ${manifest.commit} lists no settings for ${site}: it isn't the Deploy workflow's build.`);
-    process.exit(1);
-  }
+  if (!listed && ref) fail(1, `deployments.json at ${manifest.commit} lists no settings for ${site}: it isn't the Deploy workflow's build.`);
 
   if (!listed) {
     console.warn(`deployments.json at ${manifest.commit} doesn't list ${site}: its settings are its own.`);

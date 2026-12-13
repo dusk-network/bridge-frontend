@@ -15,7 +15,7 @@ import { decodeBase58, isAccount } from "@dusk-network/networks/account";
 import { getAddress } from "viem";
 
 import { formatDusk, formatToken } from "./format.js";
-import { gasAtNodePrice } from "./gas.js";
+import { gasAtNodePrice, maxFee } from "./gas.js";
 import { HYPERLANE_GAS, approveArgs, carries, duskRecipientHash, evmRecipient, transferRemoteArgs } from "./hyperlane.js";
 import { networkName } from "./names.js";
 
@@ -78,7 +78,7 @@ export async function transferRemoteRequest({ amount, cfg, gasPrice = null, node
   if (reviewedFee !== null && fee !== reviewedFee) throw Object.assign(new Error(feeChanged(formatDusk(fee))), { code: "FEE_CHANGED", fee });
   await reads.checkMailbox(token, fee);
   const gas = await boundedGas(HYPERLANE_GAS.transfer.limit, { cfg, gasPrice, node, what: "transfer" });
-  const most = BigInt(gas.limit) * BigInt(gas.price);
+  const most = maxFee(gas);
   const deposit = token.native ? amount + fee : fee;
   const [balance, held, approved, paused] = await Promise.all([
     node.accountBalance(sender),
@@ -149,7 +149,7 @@ export async function claimRequest({ account, cfg, gasPrice = null, node, reads,
   if (!held || held.pending <= 0n) throw new Error(NOTHING_TO_CLAIM);
   if (paused) throw new Error(pausedNote(token));
   const gas = await boundedGas((own ? HYPERLANE_GAS.claim : HYPERLANE_GAS.claimFor).limit, { cfg, gasPrice, node, what: "claim" });
-  const most = BigInt(gas.limit) * BigInt(gas.price);
+  const most = maxFee(gas);
   const balance = await node.accountBalance(signer);
   if (balance < most)
     throw new Error(

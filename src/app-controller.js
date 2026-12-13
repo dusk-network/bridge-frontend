@@ -28,14 +28,15 @@ import { addDusk, canAddDusk, connectEvmWallet, ensureEvmChain, evmMoved, getEvm
 import { fitAmounts } from "./fit.js";
 import { createFormReads } from "./form-reads.js";
 import { createMotion, foldSections } from "./motion.js";
-import { WEI_PER_LUX, amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatMaxFee, formatToken, formatUnitsGrouped } from "./format.js";
+import { WEI_PER_LUX, amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatToken, formatUnitsGrouped, upToFee } from "./format.js";
+import { maxFee } from "./gas.js";
 import { HYPERLANE_GAS, U64_MAX, duskRecipientHash } from "./hyperlane.js";
 import { inboundCharge, sendToDusk } from "./hyperlane-evm.js";
 import { approveRequest, claimRequest, feeChanged, transferRemoteRequest } from "./hyperlane-requests.js";
 import { callDetails, claimKey, escrowOnTheWay, evmReviewParts, heldFor, nowHeld, rebuilding, recheckApproval, recheckClaim, withClaimSent } from "./hyperlane-review.js";
 import { deliveryLinkDue } from "./hyperlane-tracking.js";
 import { approveMigration, minedAs, revokeMigration, submitMigration } from "./legacy-migration.js";
-import { bridgeTasks, chainName, gasCoin, linkedRoute, networkName, networkNames, notRunning, routeUnits, tokenName } from "./names.js";
+import { bridgeTasks, chainName, linkedRoute, networkName, networkNames, notRunning, routeUnits, tokenName } from "./names.js";
 import {
   actionLead,
   actionPrivacy,
@@ -59,7 +60,7 @@ import {
 } from "./page-models.js";
 import { pageStorage } from "./page-storage.js";
 import { canonicalHash, moveHref, pageUrl, parseLocation, quotesOn, receiptUrl, transferHref } from "./permalink.js";
-import { buildQuote, parseAmount, withdrawalStepMax } from "./quote.js";
+import { buildQuote, parseAmount, reviewFees, withdrawalStepMax } from "./quote.js";
 import { serviceTransferRequest } from "./service-transfer.js";
 import { createServices, proofSubmitterFor } from "./services.js";
 import { createLookupFlow } from "./lookup-flow.js";
@@ -325,26 +326,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     return matches?.length === 1 ? matches[0] : null;
   }
 
-  let drawnHeader = "";
-  function renderChrome() {
-    const next = header({ badge: names.badge, dusk: duskVm(), evm: evmVm(), isTestnet: cfg.profile === "testnet" });
-    if (next === drawnHeader) return;
-    const region = slot("header");
-    const active = globalThis.document?.activeElement;
-    const keep = active && region.contains(active) ? controlSelector(active) : "";
-    const wasDusk = keep && active === duskButton();
-    drawnHeader = next;
-    region.innerHTML = next;
-    const again = uniqueControl(region, keep) ?? (wasDusk ? duskButton() : null);
-    again?.focus({ preventScroll: true });
-  }
-
-  // An address field grows to show the whole address: its end is what people compare.
-  function fitHeight(field) {
-    field.style.height = "auto";
-    field.style.height = `${field.scrollHeight + 2}px`;
-  }
-
   /** What finds a control again once the page is drawn anew: its id, or everything its data says. */
   function controlSelector(control) {
     if (control?.id) return `[id=${JSON.stringify(control.id)}]`;
@@ -355,6 +336,53 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       .join("");
   }
 
+  /**
+   * Draws `region` anew (`draw`) and gives focus back to the control that had
+   * it, found again, the caret where it was; where that one's gone or turned
+   * off, to what `otherwise` finds. Returns what took it, if anything did.
+   */
+  function redraw(region, draw, otherwise) {
+    const active = globalThis.document?.activeElement;
+    const held = active && region.contains(active) ? active : null;
+    const selector = controlSelector(held);
+    const { selectionEnd, selectionStart } = held ?? {};
+    draw();
+    if (!held) return null;
+    const found = uniqueControl(region, selector);
+    const again = found && !found.disabled ? found : (otherwise?.(held) ?? found);
+    if (!again) return null;
+    // A heading, as a sheet's title, takes focus only with a tabindex.
+    if (again.tagName === "H2" && !again.hasAttribute("tabindex")) again.setAttribute("tabindex", "-1");
+    again.focus({ preventScroll: true });
+    try {
+      if (selectionStart !== null && selectionStart !== undefined) again.setSelectionRange(selectionStart, selectionEnd);
+    } catch {}
+    return again;
+  }
+
+  /** Where what was pressed took focus with it as it went, `element` takes it, or else the page. */
+  function focusIfLost(element) {
+    const focused = globalThis.document?.activeElement;
+    if (!focused || focused === globalThis.document?.body) (element ?? slot("main").querySelector("#main"))?.focus({ preventScroll: true });
+  }
+
+  let drawnHeader = "";
+  function renderChrome() {
+    const next = header({ badge: names.badge, dusk: duskVm(), evm: evmVm(), isTestnet: cfg.profile === "testnet" });
+    if (next === drawnHeader) return;
+    drawnHeader = next;
+    const region = slot("header");
+    const dusk = duskButton();
+    // Dusk Wallet's button does another thing once it connects, and is still its button.
+    redraw(region, () => (region.innerHTML = next), (held) => (held === dusk ? duskButton() : null));
+  }
+
+  // An address field grows to show the whole address: its end is what people compare.
+  function fitHeight(field) {
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + 2}px`;
+  }
+
   /** Re-renders the page, keeping focus and the caret where they were. */
   let drawn = "";
   function renderMain({ focus = false } = {}) {
@@ -363,23 +391,14 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     // stays as it is, with keyboard focus and a screen reader's place in it.
     if (!focus && next === drawn && state.page.page === "transfer") return;
     drawn = next;
-    const active = globalThis.document?.activeElement;
-    const selector = controlSelector(active);
-    const keep = active && slot("main").contains(active) && selector ? { selector, start: active.selectionStart, end: active.selectionEnd } : null;
-    motion.drawing();
-    slot("main").innerHTML = next;
-    for (const field of slot("main").querySelectorAll(".wrap-input")) fitHeight(field);
-    fitAmounts(slot("main"));
-    const again = keep && uniqueControl(slot("main"), keep.selector);
-    if (again) {
-      again.focus({ preventScroll: true });
-      try {
-        if (keep.start !== null && keep.start !== undefined) again.setSelectionRange(keep.start, keep.end);
-      } catch {}
-    } else if (focus) {
-      const main = slot("main");
-      (main.querySelector("#receipt-title") ?? main.querySelector("#main"))?.focus({ preventScroll: false });
-    }
+    const main = slot("main");
+    const kept = redraw(main, () => {
+      motion.drawing();
+      main.innerHTML = next;
+      for (const field of main.querySelectorAll(".wrap-input")) fitHeight(field);
+      fitAmounts(main);
+    });
+    if (focus && !kept) (main.querySelector("#receipt-title") ?? main.querySelector("#main"))?.focus({ preventScroll: false });
     motion.drawn();
   }
 
@@ -728,7 +747,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       amountError: quote.error,
       amountLux: quote.amountLux,
       // What Review names: the amount as typed, in what's sent.
-      amountText: quote.amountLux === null ? "" : `${route.mode === "hyperlane" ? formatUnitsGrouped(quote.amountLux, route.amountDecimals) : formatLux(quote.amountLux)} ${unit}`,
+      amountText: quote.amountLux === null ? "" : `${formatUnitsGrouped(quote.amountLux, route.amountDecimals)} ${unit}`,
       connectsRecipient: route.to.kind === "evm" && !evmAccount() && !state.form.recipientInput,
       destination,
       destinationError: toVm.error,
@@ -852,38 +871,26 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (!isCardPage() || !state.form || !slot("main").querySelector(".bcard [data-region]")) return;
     const main = slot("main");
     const vm = cardVm();
-    const active = globalThis.document?.activeElement;
     for (const [name, markup] of Object.entries(cardRegions(vm))) {
       const region = main.querySelector(`[data-region="${name}"]`);
       if (!region || region.innerHTML === markup) continue;
-      // A control drawn again keeps keyboard focus, as `renderMain` keeps it.
       // A region can differ with nothing new in it: its icons as the browser
       // writes them back, or an amount fit.js drew smaller.
-      const selector = region.contains(active) ? controlSelector(active) : "";
-      region.innerHTML = markup;
-      uniqueControl(region, selector)?.focus({ preventScroll: true });
+      redraw(region, () => (region.innerHTML = markup));
     }
     main.querySelector('[data-region="receive"]')?.classList.toggle("empty", !vm.receive);
-    const error = main.querySelector("#amount-error");
-    if (error) error.textContent = vm.amountError ?? "";
-    const amount = main.querySelector("#amount");
-    if (amount) {
-      if (vm.amountError) amount.setAttribute("aria-invalid", "true");
-      else amount.removeAttribute("aria-invalid");
-    }
-    const recipientError = main.querySelector("#recipient-error");
-    if (recipientError) recipientError.textContent = vm.to.error ?? "";
-    const recipient = main.querySelector("#recipient");
-    if (recipient) {
-      if (vm.to.error) recipient.setAttribute("aria-invalid", "true");
-      else recipient.removeAttribute("aria-invalid");
+    for (const [id, why] of [["amount", vm.amountError], ["recipient", vm.to.error]]) {
+      const error = main.querySelector(`#${id}-error`);
+      if (error) error.textContent = why ?? "";
+      const field = main.querySelector(`#${id}`);
+      if (why) field?.setAttribute("aria-invalid", "true");
+      else field?.removeAttribute("aria-invalid");
     }
     fitAmounts(main);
   }
 
   const isCardPage = () => state.page.page === "home" || (state.page.page === "move" && Boolean(linkFor(state.page.task)));
 
-  /** Balances and prices for the form's route, from the node and the chains. */
   /** What Hyperlane's routes hold for the card's account, read again: a transfer to it landed in escrow, or may. */
   function refreshEscrow() {
     void formReads.escrow(escrowAccount(formRoute()));
@@ -904,6 +911,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     }, ESCROW_EVERY_MS);
   }
 
+  /** Balances and prices for the form's route, from the node and the chains. */
   function loadReads() {
     const route = formRoute();
     if (!route) return undefined;
@@ -1280,11 +1288,15 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     // Its amounts fit the width it has once it's open.
     fitAmounts(dialog);
     dialog.querySelector(".sheet-body")?.scrollTo?.(0, 0);
-    const first = dialog.querySelector("[data-autofocus]") ?? dialog.querySelector("h2");
-    if (first) {
-      first.setAttribute("tabindex", "-1");
-      first.focus();
-    }
+    focusSheet();
+  }
+
+  const sheetTitle = () => dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
+  /** The open sheet is read from its title. */
+  function focusSheet() {
+    const title = sheetTitle();
+    title?.setAttribute("tabindex", "-1");
+    title?.focus();
   }
 
   /** Closed by hand: the review's step in the history goes too. */
@@ -1323,11 +1335,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       if (prevSheet === "review" && reviews.current) {
         state.sheet = "review";
         renderSheet();
-        const first = dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
-        if (first) {
-          first.setAttribute("tabindex", "-1");
-          first.focus();
-        }
+        focusSheet();
       } else if (state.sheet === "popup-blocked") {
         dismissDialog();
       }
@@ -1341,10 +1349,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     openSheet("popup-blocked");
   }
 
-  function renderSheet() {
-    const active = globalThis.document?.activeElement;
-    const keepInDialog = Boolean(active && dialog.contains(active));
-    const selector = keepInDialog ? controlSelector(active) : "";
+  const renderSheet = () => void redraw(dialog, drawSheet, sheetTitle);
+
+  function drawSheet() {
     if (state.sheet === "popup-blocked" && state.popupBlocked) {
       dialog.className = "sheet narrow";
       dialog.innerHTML = popupBlockedSheet(state.popupBlocked);
@@ -1381,14 +1388,6 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       dialog.innerHTML = duskSheet({ account: duskAccount(), name: duskName() });
     }
     fitAmounts(dialog);
-    if (keepInDialog) {
-      const match = uniqueControl(dialog, selector);
-      const again = match && !match.disabled ? match : dialog.querySelector("#sheet-title") ?? dialog.querySelector("h2");
-      if (again) {
-        if (again.tagName === "H2" && !again.hasAttribute("tabindex")) again.setAttribute("tabindex", "-1");
-        again.focus({ preventScroll: true });
-      }
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1459,11 +1458,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (why) throw Object.assign(new Error(why), { code: "REVIEW_OUTDATED" });
   };
 
-  const duskSendOptions = (review) => ({
-    account: review.signer?.account,
-    beforeSend: unchanged(review),
-    chainId: cfg.dusk.chainId,
-  });
+  /** Each request goes out as the account its review is for, checked right before its wallet is asked. */
+  const sendOptions = (review) => ({ account: review.signer?.account, beforeSend: unchanged(review) });
+  const duskSendOptions = (review) => ({ ...sendOptions(review), chainId: cfg.dusk.chainId });
 
   /** A step that ended without sending, where its review would send something else now: it closes, saying why. */
   function endIfOutdated(review) {
@@ -1514,6 +1511,87 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     };
   }
 
+  /**
+   * How each route is reviewed and sent. `open` shows its review, each step
+   * as its wallet will be asked for it; `confirm` sends the step at hand. The
+   * two plain sends from Dusk differ only in their request, what Dusk
+   * Wallet's window shows of it, and how the wallet is asked.
+   */
+  const FLOWS = {
+    "duskevm-deposit": {
+      confirm: confirmFromDusk,
+      lines: (request) => callLines(request, duskAccount(), "The DuskEVM bridge contract on Dusk."),
+      open: openFromDusk,
+      request: ({ destination, ...rest }) => depositRequest({ ...rest, recipient: destination }),
+      send: sendDuskContractCall,
+    },
+    "duskevm-withdrawal": { confirm: confirmWithdrawal, open: openWithdrawalReview },
+    "hyperlane-in": { confirm: confirmHyperlaneIn, open: openHyperlaneIn },
+    "hyperlane-out": { confirm: confirmHyperlaneOut, open: openHyperlaneOut },
+    migration: { confirm: confirmMigration, open: openMigrationReview },
+    "service-transfer": {
+      confirm: confirmFromDusk,
+      // Through the bridge's own account, with the address it pays as the memo: the wallet shows both.
+      lines: (request) => duskTransferLines({ chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), to: request.to }),
+      open: openFromDusk,
+      request: serviceTransferRequest,
+      send: sendDuskTransfer,
+    },
+  };
+  const flowOf = (route) => FLOWS[route.mode !== "hyperlane" ? route.mode : route.signer === "evm" ? "hyperlane-in" : "hyperlane-out"];
+
+  /** What Confirm sends, by what the review is of: a transfer's step, by its route, or what's done with one. */
+  const CONFIRMS = {
+    claim: confirmClaim,
+    finalize: confirmWithdrawalAction,
+    prove: confirmWithdrawalAction,
+    revoke: confirmRevoke,
+    send: (review, route) => flowOf(route).confirm(review, route),
+  };
+
+  /** Opens `review` at its first step. */
+  function startReview(review, opener) {
+    const started = reviews.start({ current: 0, error: "", sub: "", ...review });
+    openSheet("review", opener);
+    return started;
+  }
+
+  /** A step Dusk Wallet is asked for once its request is built (`fillReview`). */
+  const duskStep = (step) => ({ ready: false, wait: "Preparing…", walletName: "Dusk Wallet", ...step });
+
+  /** An approval's step: the spender, which the wallet may not name, in full. */
+  const approveStep = (what, step) => ({ confirmLabel: `Approve ${what}`, kind: "approve", title: `Approve exactly ${what}`, ...step });
+
+  /**
+   * Prepares what `review` shows or sends (`reviews.fill`) and draws it, while
+   * it's still the one open; where it couldn't be, the review says why.
+   */
+  async function fillReview(review, prepare, apply) {
+    await reviews.fill(review, prepare, apply, (error) => {
+      review.error = friendlyWalletError(error, review.signer?.wallet ?? "dusk");
+    });
+    if (state.sheet === "review" && reviews.current === review) renderSheet();
+  }
+
+  /**
+   * What would go out isn't what `review` showed, as a fee that moved: it says
+   * so, with nothing sent, and waits to be confirmed again. `rebuild` builds
+   * its step's request again first.
+   */
+  async function askAgain(review, why, rebuild) {
+    if (review.signer.wallet === "dusk") closePreparedDuskPopup();
+    if (rebuild) rebuilding(review);
+    review.busy = false;
+    review.error = why;
+    announce(why);
+    renderSheet();
+    if (rebuild) await rebuild();
+    reviews.stepShown();
+  }
+
+  /** What Dusk Wallet's window for the call `request` will show, as `from` sends it, for its review's Details. */
+  const callLines = (request, from, note) => duskCallLines({ ...request, chainId: cfg.dusk.chainId, from, fromName: duskPartyName(from), note });
+
   async function openReview(opener) {
     const route = formRoute();
     if (!route) return;
@@ -1528,24 +1606,20 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const from = networkName(cfg, route.from.id);
     const to = networkName(cfg, route.to.id);
     const lux = quote.amountLux;
-    const walletName = evmWalletName(state.evmState);
-    // A Hyperlane route's token in its own decimals; DUSK to the Lux.
-    const amountText = route.mode === "hyperlane" ? formatUnitsGrouped(lux, route.amountDecimals) : formatLux(lux);
-    const checks = reviewChecks(route, { cfg, destination, duskAccount: duskAccount(), evm: state.evmState, quote, reads: formReads.reads });
+    const units = routeUnits(route);
+    const amountText = formatUnitsGrouped(lux, route.amountDecimals);
     // The .dusk name of whom it pays, where there's one: the connected account's, or a typed name's. On an EVM chain, the connected wallet where it's that.
     const payeeName =
       route.to.kind === "dusk"
         ? destination === duskAccount() ? duskName() : (typedRecipient(route)?.name ?? "")
         : evmAccount() && destination === checkEvmRecipient(evmAccount()).address ? "your account" : "";
-    const base = {
-      checks,
-      error: "",
-      feeRows: quote.rows.filter((row) => !["send", "receive"].includes(row.key)),
+    const review = {
+      amountLux: lux,
+      checks: reviewChecks(route, { cfg, destination, duskAccount: duskAccount(), evm: state.evmState, quote, reads: formReads.reads }),
+      destination,
       // The fees as one figure, their split under Details.
-      fees: quote.fees ?? null,
+      ...reviewFees(quote),
       kind: "send",
-      // Said in amber, blocking nothing: a bridge fee more than the amount, a busy network.
-      warnings: [...feeNotes(quote), ...busyFor(route)],
       // A contract, or DUSK paid to another Dusk account than the connected one: said first.
       paysTo: destination,
       notYours: paysContract(route, destination)
@@ -1557,10 +1631,10 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       // Whom it pays, in full, where it's checked.
       receive: {
         account: destination,
-        amount: route.mode === "hyperlane" ? formatUnitsGrouped(quote.receiveLux ?? lux, route.amountDecimals) : formatLux(quote.receiveLux ?? lux),
+        amount: formatUnitsGrouped(quote.receiveLux ?? lux, route.amountDecimals),
         chain: route.to.id,
         full: true,
-        unit: routeUnits(route).receive,
+        unit: units.receive,
         where: [to, payeeName].filter(Boolean).join(" · "),
       },
       routeId: route.id,
@@ -1568,94 +1642,63 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         account: route.signer === "dusk" ? (duskName() ? "" : short(duskAccount())) : short(evmAccount()),
         amount: amountText,
         chain: route.from.id,
-        unit: routeUnits(route).send,
+        unit: units.send,
         where: route.signer === "dusk" && duskName() ? `${from} · ${duskName()}` : from,
       },
       signer: { account: signerNow(route.signer), wallet: route.signer },
-      amountLux: lux,
-      destination,
+      // Said in amber, blocking nothing: a bridge fee more than the amount, a busy network.
+      warnings: [...feeNotes(quote), ...busyFor(route)],
     };
-    if (route.mode === "hyperlane") return openHyperlaneReview(route, { ...base, amountText, quote, walletName }, opener);
-    if (route.mode === "migration") {
-      const network = route.from.id;
-      const migration = formReads.reads.migration ?? {};
-      const needsApproval = (migration.allowanceWei ?? 0n) < lux * WEI_PER_LUX;
-      // An approval not used up is replaced by this one, not added to.
-      const replaces = needsApproval ? replacedLine(migration.allowanceWei ?? 0n, tokenName(network)) : "";
-      const token = tokenName(network);
-      // What else each window will show is for reference; an approval's spender, which the wallet doesn't name, in full.
-      const steps = [];
-      if (needsApproval)
-        steps.push({
-          confirmLabel: `Approve ${amountText} ${token}`,
-          lines: approveLines({ cfg, network }),
-          ready: true,
-          spender: { address: cfg.evmNetworks[network].migrationContract, name: "Dusk migration contract", network },
-          title: `Approve exactly ${amountText} ${token}`,
-          walletName,
-        });
-      steps.push({
-        confirmLabel: `Migrate ${amountText} ${token}`,
-        lines: migrateLines({ amountLux: lux, cfg, network }),
-        ready: true,
-        title: "Migrate",
-        walletName,
-      });
-      reviews.start({
-        ...base,
-        current: 0,
+    return flowOf(route).open(route, review, { amount: `${amountText} ${units.send}`, opener, quote, walletName: evmWalletName(state.evmState) });
+  }
+
+  function openMigrationReview(route, review, { amount, opener, walletName }) {
+    const network = route.from.id;
+    const allowance = formReads.reads.migration?.allowanceWei ?? 0n;
+    const needsApproval = allowance < review.amountLux * WEI_PER_LUX;
+    // An approval not used up is replaced by this one, not added to.
+    const replaces = needsApproval ? replacedLine(allowance, tokenName(network)) : "";
+    const step = { ready: true, walletName };
+    const spender = { address: cfg.evmNetworks[network].migrationContract, name: "Dusk migration contract", network };
+    startReview(
+      {
+        ...review,
         notes: replaces ? [replaces] : [],
-        steps,
-        sub: "",
-      });
-      openSheet("review", opener);
-      return;
-    }
-    if (route.mode === "duskevm-withdrawal") {
-      reviews.start({
-        ...base,
-        current: 0,
+        steps: [
+          ...(needsApproval ? [approveStep(amount, { ...step, lines: approveLines({ cfg, network }), spender })] : []),
+          { ...step, confirmLabel: `Migrate ${amount}`, lines: migrateLines({ amountLux: review.amountLux, cfg, network }), title: "Migrate" },
+        ],
+      },
+      opener,
+    );
+  }
+
+  function openWithdrawalReview(route, review, { amount, opener, quote, walletName }) {
+    startReview(
+      {
+        ...review,
         // The gas limit and price caps its fee is the most of: what the wallet is asked for.
         evmFees: { gas: quote.evmGasLimit, maxFeePerGas: quote.evmMaxFeePerGas, maxPriorityFeePerGas: quote.evmMaxPriorityFeePerGas },
-        steps: [
-          {
-            confirmLabel: `Send ${amountText} DUSK`,
-            lines: withdrawLines({ cfg }),
-            ready: true,
-            title: `Send on ${from}`,
-            walletName,
-          },
-        ],
         // Of the withdrawal's three steps, the first.
         stepOf: { at: 1, of: 3 },
+        steps: [{ confirmLabel: `Send ${amount}`, lines: withdrawLines({ cfg }), ready: true, title: `Send on ${networkName(cfg, route.from.id)}`, walletName }],
         sub: "Then prove and claim on Dusk",
-      });
-      openSheet("review", opener);
-      return;
-    }
-    // From Dusk: the request is built now and sent as reviewed.
-    const review = reviews.start({
-      ...base,
-      current: 0,
-      // A payout goes through the bridge's own account, with the address it pays as the memo: the wallet shows both.
-      steps: [{ confirmLabel: `Send ${amountText} DUSK`, ready: false, title: "Send from Dusk", wait: "Preparing…", walletName: "Dusk Wallet" }],
-      sub: "",
-    });
-    openSheet("review", opener);
-    await reviews.fill(
+      },
+      opener,
+    );
+  }
+
+  /** A deposit to DuskEVM or a transfer to the bridge's account: the request is built now and sent as reviewed. */
+  async function openFromDusk(route, base, { amount, opener }) {
+    const { lines: linesOf, request: build } = flowOf(route);
+    const { destination } = base;
+    const review = startReview({ ...base, steps: [duskStep({ confirmLabel: `Send ${amount}`, title: "Send from Dusk" })] }, opener);
+    await fillReview(
       review,
       // At the price the page quoted: the review and the request say the same fee.
       async () => {
-        const request =
-          route.mode === "duskevm-deposit"
-            ? await depositRequest({ amountLux: lux, gasPrice: duskGasPrice(), node: services.node, recipient: destination })
-            : await serviceTransferRequest({ amountLux: lux, destination, gasPrice: duskGasPrice(), node: services.node });
-        // What Dusk Wallet's window will show, for Details.
-        const lines =
-          route.mode === "duskevm-deposit"
-            ? await duskCallLines({ ...request, chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), note: "The DuskEVM bridge contract on Dusk." })
-            : duskTransferLines({ chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), to: request.to });
-        return { lines, request };
+        const request = await build({ amountLux: review.amountLux, destination, gasPrice: duskGasPrice(), node: services.node });
+        return { lines: await linesOf(request), request };
       },
       ({ lines, request }) => {
         review.request = request;
@@ -1676,11 +1719,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           }),
         );
       },
-      (error) => {
-        review.error = friendlyWalletError(error, "dusk");
-      },
     );
-    if (state.sheet === "review" && reviews.current === review) renderSheet();
   }
 
   /**
@@ -1694,28 +1733,24 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const walletName = evmWalletName(state.evmState);
     const parts = (feeWei) => revokeReview(route, { cfg, evm: state.evmState, feeWei, reads: formReads.reads, walletName: walletName === "your EVM wallet" ? "your wallet" : walletName });
     const before = parts(null);
-    const review = reviews.start({
-      ...before,
-      current: 0,
-      error: "",
-      kind: "revoke",
-      routeId: route.id,
-      signer: { account: evmAccount(), wallet: "evm" },
-      steps: before.steps.map((step) => ({ ...step, ready: false, wait: "Preparing…" })),
-    });
-    openSheet("review", opener);
-    await reviews.fill(
+    const review = startReview(
+      {
+        ...before,
+        kind: "revoke",
+        routeId: route.id,
+        signer: { account: evmAccount(), wallet: "evm" },
+        steps: before.steps.map((step) => ({ ...step, ready: false, wait: "Preparing…" })),
+      },
+      opener,
+    );
+    await fillReview(
       review,
       () => services.evmReads.revokeGas(network, review.signer.account),
       (gas) => {
         const price = formReads.reads.migration?.gasPriceWei;
         Object.assign(review, parts(gas && price ? gas * price : null));
       },
-      (error) => {
-        review.error = friendlyWalletError(error, "evm");
-      },
     );
-    if (state.sheet === "review" && reviews.current === review) renderSheet();
   }
 
   async function openActionReview(id, kind, opener) {
@@ -1732,78 +1767,77 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const view = transferView(entry, { cfg, route, timing: timing() });
     // The price the page quoted the step at: the review and the request use it too.
     const gasPrice = duskGasPrice();
-    // What this step costs at most: an estimate until the request is ready.
-    const stepMax = withdrawalStepMax({ gasPrice, withdrawalGas: entry.withdrawalGas ? BigInt(entry.withdrawalGas) : 0n });
-    // A proof says when it can be claimed: by the Portal's wait until the request says the date.
-    // Once it's ready, what it pays and to whom are its call's own, as Dusk Wallet reads them.
-    const lead = (maxLux, claim = null, decoded = null) =>
-      actionLead(kind, decoded ? { ...entry, destination: decoded.recipient.account ?? decoded.recipient.contractId } : entry, {
+    // What it says of the withdrawal, at most `maxLux` for this step: an
+    // estimate until the request is ready, and then what it pays and to whom
+    // are its call's own (`decoded`), as Dusk Wallet reads them. A proof says
+    // when it can be claimed: by the Portal's wait until the request says the date.
+    const shown = (maxLux, claim = null, decoded = null) => {
+      const amountLux = decoded ? decoded.amountWei / WEI_PER_LUX : view.amount;
+      const lead = actionLead(kind, decoded ? { ...entry, destination: decoded.recipient.account ?? decoded.recipient.contractId } : entry, {
         account: duskAccount(),
-        amountLux: decoded ? decoded.amountWei / WEI_PER_LUX : view.amount,
+        amountLux,
         claim,
         maturity: view.time?.maturity ?? null,
         maxLux,
         name: duskName(),
       });
-    // What its button says: a proof, or a claim of what it pays out.
-    const confirmLabel = (amountLux) => (kind === "prove" ? "Prove" : amountLux === null ? "Claim" : `Claim ${formatLux(amountLux)} DUSK`);
-    const first = lead(stepMax);
-    const review = reviews.start({
-      amountLux: entry.amountLux,
-      checks: [],
-      current: 0,
-      entryId: id,
-      error: "",
-      feeRows: first.rows,
-      kind,
-      lead: first,
-      // Only the account that proved can claim with that proof.
-      notes: kind === "prove" ? ["Only the account that proves can claim"] : [],
-      // Signed on Dusk: a busy network is said.
-      warnings: duskBusy(),
-      privacy: actionPrivacy(kind),
-      routeId: route.id,
-      steps: [{ confirmLabel: confirmLabel(view.amount), ready: false, title: kind === "prove" ? "Prove the withdrawal" : "Claim the DUSK", wait: "Preparing…", walletName: "Dusk Wallet" }],
-      stepOf: kind === "prove" ? { at: 2, of: 3 } : { at: 3, of: 3 },
-      sub: "",
-    });
-    openSheet("review", opener);
-    await reviews.fill(
+      // What its button says: a proof, or a claim of what it pays out.
+      return { confirmLabel: kind === "prove" ? "Prove" : amountLux === null ? "Claim" : `Claim ${formatLux(amountLux)} DUSK`, lead };
+    };
+    const first = shown(withdrawalStepMax({ gasPrice, withdrawalGas: entry.withdrawalGas ? BigInt(entry.withdrawalGas) : 0n }));
+    const review = startReview(
+      {
+        amountLux: entry.amountLux,
+        checks: [],
+        entryId: id,
+        feeRows: first.lead.rows,
+        kind,
+        lead: first.lead,
+        // Only the account that proved can claim with that proof.
+        notes: kind === "prove" ? ["Only the account that proves can claim"] : [],
+        // Signed on Dusk: a busy network is said.
+        warnings: duskBusy(),
+        privacy: actionPrivacy(kind),
+        routeId: route.id,
+        steps: [duskStep({ confirmLabel: first.confirmLabel, title: kind === "prove" ? "Prove the withdrawal" : "Claim the DUSK" })],
+        stepOf: kind === "prove" ? { at: 2, of: 3 } : { at: 3, of: 3 },
+      },
+      opener,
+    );
+    await fillReview(
       review,
       async () => {
-        let account;
-        try {
-          ({ account } = await ensureDuskConnected(cfg.dusk.chainId, { keepOpenForFlow: !duskAccount() }));
-        } finally {
-          closePreparedDuskPopup();
-        }
         // From here the review is for this account: a switch while it's
         // prepared leaves it stale, and the request reads this account's proof.
-        review.signer = { account, wallet: "dusk" };
+        const account = await duskSigner(review, { keepOpenForFlow: !duskAccount() });
         const submitter = proofSubmitterFor(account);
         // Only the account that proved can claim with its proof.
         if (kind === "finalize" && proverMismatch(entry, submitter)) throw new Error(switchToProver(entry));
         // The package's checked call, as it is, at the price the page quoted.
         const { claim, decoded, request } = await services.withdrawals.request(kind, entry.hash, { price: gasPrice, submitter });
-        // What Dusk Wallet's window will show, as it reads the call, for Details.
-        const lines = await duskCallLines({ ...request, chainId: cfg.dusk.chainId, from: account, fromName: account === duskAccount() ? duskName() : "", note: "The DuskEVM withdrawal portal on Dusk." });
-        return { account, claim, decoded, lines, request };
+        return { claim, decoded, lines: await callLines(request, account, "The DuskEVM withdrawal portal on Dusk."), request };
       },
-      ({ account, claim, decoded, lines, request }) => {
-        // Prepared for the account Dusk Wallet had then: only it can confirm,
-        // and it's the one the proof or claim makes public.
-        review.signer = { account, wallet: "dusk" };
-        review.request = request;
-        // What it pays and to whom, as the call carries them, as Dusk Wallet reads them.
-        review.lead = lead(BigInt(request.gas.limit) * BigInt(request.gas.price), claim, decoded);
-        review.feeRows = review.lead.rows;
-        review.steps[0] = { ...review.steps[0], confirmLabel: confirmLabel(decoded ? decoded.amountWei / WEI_PER_LUX : view.amount), lines, ready: true };
-      },
-      (error) => {
-        review.error = friendlyWalletError(error, "dusk");
+      ({ claim, decoded, lines, request }) => {
+        const { confirmLabel, lead } = shown(maxFee(request.gas), claim, decoded);
+        Object.assign(review, { feeRows: lead.rows, lead, request });
+        review.steps[0] = { ...review.steps[0], confirmLabel, lines, ready: true };
       },
     );
-    if (state.sheet === "review" && reviews.current === review) renderSheet();
+  }
+
+  /**
+   * The account Dusk Wallet signs `review` as, connected on this network
+   * first: only it can confirm, and it's the one the review makes public. A
+   * popup opened for that and not used is closed.
+   */
+  async function duskSigner(review, options) {
+    try {
+      const { account } = await ensureDuskConnected(cfg.dusk.chainId, options);
+      review.signer = { account, wallet: "dusk" };
+      return account;
+    } finally {
+      closePreparedDuskPopup();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1825,140 +1859,100 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     });
     return {
       checks: reviewChecks(route, { cfg, destination: review.destination, duskAccount: duskAccount(), evm: state.evmState, quote, reads: { ...formReads.reads, hyperlane: read } }),
-      feeRows: quote.rows.filter((row) => !["send", "receive"].includes(row.key)),
-      // The fees as one figure, their split under Details.
-      fees: quote.fees ?? null,
+      ...reviewFees(quote),
       // At the request's own fee: one that moved past the amount, or back under it, says so.
       warnings: [...feeNotes(quote), ...busyFor(route)],
     };
   }
 
+  /** What a transfer back to Dusk's review says at the delivery fee `fee` (`evmReviewParts`). */
+  const evmParts = (route, { amountLux, destination, registered }, fee) =>
+    evmReviewParts(route, { amountLux, cfg, destination, duskAccount: duskAccount(), evm: state.evmState, fee, reads: formReads.reads, registered, timing: timing() });
+
   /**
    * A transfer back to Dusk's review at delivery fee `fee`: its fee rows,
-   * its checks, and whether its step can be sent (`evmReviewParts`), with
-   * what the route said of its account when the review was read.
+   * its checks, and whether its step can be sent, with what the route said of
+   * its account when the review was read.
    */
   function showEvmReview(review, route, fee) {
-    const parts = evmReviewParts(route, {
-      amountLux: review.amountLux,
-      cfg,
-      destination: review.destination,
-      duskAccount: duskAccount(),
-      evm: state.evmState,
-      fee,
-      reads: formReads.reads,
-      registered: review.registered,
-      timing: timing(),
-    });
-    review.checks = parts.checks;
-    review.deliveryFee = parts.deliveryFee;
-    review.feeRows = parts.feeRows;
-    review.fees = parts.fees;
-    review.firstToAccount = parts.firstToAccount;
-    review.steps[0] = { ...review.steps[0], lines: parts.lines, ready: parts.ready };
+    const { lines, ready, ...shown } = evmParts(route, review, fee);
+    Object.assign(review, shown);
+    review.steps[0] = { ...review.steps[0], lines, ready };
   }
 
   /**
-   * The review of a Hyperlane transfer. Back to Dusk: one step in the EVM
+   * The review of a Hyperlane transfer back to Dusk: one step in the EVM
    * wallet, ready once the delivery fee, and whether the route pays the
    * reviewed account yet, are read for it; the fee is read again as it's
-   * sent. To the EVM chain: one step in Dusk Wallet, with an approval first
-   * where a token's route can't take the amount yet. Each Dusk step's
-   * request is built after its checks, once the step before it is in a
-   * block, and is what's sent.
+   * sent.
    */
-  async function openHyperlaneReview(route, base, opener) {
-    const { amountText, quote, walletName, ...rest } = base;
-    const token = route.hyperlane;
-    const unit = route.token.symbol;
-    const from = networkName(cfg, route.from.id);
-    const to = networkName(cfg, route.to.id);
-    if (route.signer === "evm") {
-      // Whether its account waits for a claim is said once read for it, not as the form read another.
-      const unread = evmReviewParts(route, {
-        amountLux: base.amountLux,
-        cfg,
-        destination: base.destination,
-        duskAccount: duskAccount(),
-        evm: state.evmState,
-        fee: quote.bridgeFeeWei ?? null,
-        reads: formReads.reads,
-        registered: null,
-        timing: timing(),
-      });
-      const review = reviews.start({
-        ...rest,
-        checks: unread.checks,
-        current: 0,
-        feeRows: unread.feeRows,
+  async function openHyperlaneIn(route, base, { amount, opener, quote, walletName }) {
+    // Whether its account waits for a claim is said once read for it, not as the form read another.
+    const { checks, feeRows } = evmParts(route, { ...base, registered: null }, quote.bridgeFeeWei ?? null);
+    const review = startReview(
+      {
+        ...base,
+        checks,
+        feeRows,
         firstToAccount: false,
         registered: null,
-        steps: [{ confirmLabel: `Send ${amountText} ${unit}`, ready: false, title: `Send on ${from}`, wait: "Reading the fee…", walletName }],
-        sub: "",
-      });
-      openSheet("review", opener);
-      await reviews.fill(
-        review,
-        () =>
-          Promise.all([
-            // What its send checks again: both routers, the token's pause on Dusk, and the whole charge.
-            inboundCharge(services.hyperlane, token, { amount: review.amountLux, recipientHash: duskRecipientHash(review.destination) }).then((charge) => charge.native),
-            services.hyperlane.escrow(duskRecipientHash(review.destination), [token]).then(([one]) => one?.registered ?? null),
-          ]),
-        ([fee, registered]) => {
-          review.registered = registered;
-          showEvmReview(review, route, fee);
-        },
-        (error) => {
-          review.error = friendlyWalletError(error, "evm");
-        },
-      );
-      if (state.sheet === "review" && reviews.current === review) renderSheet();
-      return;
-    }
+        steps: [{ confirmLabel: `Send ${amount}`, ready: false, title: `Send on ${networkName(cfg, route.from.id)}`, wait: "Reading the fee…", walletName }],
+      },
+      opener,
+    );
+    const recipientHash = duskRecipientHash(review.destination);
+    await fillReview(
+      review,
+      () =>
+        Promise.all([
+          // What its send checks again: both routers, the token's pause on Dusk, and the whole charge.
+          inboundCharge(services.hyperlane, route.hyperlane, { amount: review.amountLux, recipientHash }).then((charge) => charge.native),
+          services.hyperlane.escrow(recipientHash, [route.hyperlane]).then(([one]) => one?.registered ?? null),
+        ]),
+      ([fee, registered]) => {
+        review.registered = registered;
+        showEvmReview(review, route, fee);
+      },
+    );
+  }
+
+  /**
+   * The review of a Hyperlane transfer to its EVM chain: one step in Dusk
+   * Wallet, with an approval first where a token's route can't take the
+   * amount yet. Each step's request is built after its checks, once the step
+   * before it is in a block, and is what's sent.
+   */
+  async function openHyperlaneOut(route, base, { amount, opener, quote }) {
     // Whether an approval comes first isn't known until the route's allowance is read: no review before.
     if (quote.steps === null) return;
-    const approves = quote.steps === 2;
     // The route that an approval lets take the amount, in full: the security check of an approval.
-    const steps = [];
-    if (approves)
-      steps.push({
-        confirmLabel: `Approve ${amountText} ${unit}`,
-        kind: "approve",
-        ready: false,
-        spender: { address: token.dusk.route, name: `the bridge's ${unit} route` },
-        title: `Approve exactly ${amountText} ${unit}`,
-        wait: "Preparing…",
-        walletName: "Dusk Wallet",
-      });
-    steps.push({ confirmLabel: `Send ${amountText} ${unit}`, kind: "send", ready: false, title: "Send from Dusk", wait: "Preparing…", walletName: "Dusk Wallet" });
-    const review = reviews.start({
-      ...rest,
-      current: 0,
-      steps,
-      sub: "",
-    });
-    openSheet("review", opener);
-    await prepareHyperlaneStep(review, route);
+    const spender = { address: route.hyperlane.dusk.route, name: `the bridge's ${route.token.symbol} route` };
+    const steps = [...(quote.steps === 2 ? [duskStep(approveStep(amount, { spender }))] : []), duskStep({ confirmLabel: `Send ${amount}`, title: "Send from Dusk" })];
+    await prepareHyperlaneStep(startReview({ ...base, steps }, opener), route);
   }
+
+  /** What a Hyperlane request from Dusk is built from, and built again from as it's sent: at the reviewed request's gas price. */
+  const hyperlaneDeps = (review, route, gasPrice = BigInt(review.request.gas.price)) => ({
+    amount: review.amountLux,
+    cfg,
+    gasPrice,
+    node: services.node,
+    reads: services.hyperlane,
+    recipient: review.destination,
+    sender: review.signer.account,
+    token: route.hyperlane,
+  });
 
   /** Builds the request of a Hyperlane review's current Dusk step, after its checks: what's sent. */
   async function prepareHyperlaneStep(review, route) {
-    const token = route.hyperlane;
-    const step = review.steps[review.current];
+    const build = review.steps[review.current].kind === "approve" ? approveRequest : transferRemoteRequest;
     const gasPrice = duskGasPrice();
-    await reviews.fill(
+    await fillReview(
       review,
       async () => {
-        const sender = review.signer.account;
-        const deps = { amount: review.amountLux, cfg, gasPrice, node: services.node, reads: services.hyperlane, recipient: review.destination, sender, token };
-        const request = step.kind === "approve" ? await approveRequest(deps) : await transferRemoteRequest(deps);
         // What Dusk Wallet can't read, and says to check on the site, has its own fold; what it reads, its window's lines under Details.
-        const call = await callDetails(request, { cfg, reads: services.hyperlane, token });
-        const lines = call
-          ? null
-          : await duskCallLines({ ...request, chainId: cfg.dusk.chainId, from: sender, fromName: sender === duskAccount() ? duskName() : "", note: `The ${route.token.symbol} token on Dusk.` });
-        return { call, lines, request };
+        const { call, request } = await withCall(route, await build(hyperlaneDeps(review, route, gasPrice)));
+        return { call, lines: call ? null : await callLines(request, review.signer.account, `The ${route.token.symbol} token on Dusk.`), request };
       },
       ({ call, lines, request }) => {
         review.request = request;
@@ -1966,87 +1960,47 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         // The fee rows and the checks at the request's own fee and price, the approval's too.
         Object.assign(review, hyperlaneReviewAt(route, review, request));
       },
-      (error) => {
-        review.error = friendlyWalletError(error, "dusk");
-      },
     );
-    if (state.sheet === "review" && reviews.current === review) renderSheet();
   }
 
+  /** Sends a Hyperlane transfer back to Dusk from the EVM wallet, with the delivery fee read again as it's sent. */
+  async function confirmHyperlaneIn(review, route) {
+    let hash;
+    try {
+      hash = await sendToDusk(cfg, {
+        ...sendOptions(review),
+        amount: review.amountLux,
+        reads: services.hyperlane,
+        recipient: review.destination,
+        reviewedFee: review.deliveryFee ?? null,
+        token: route.hyperlane,
+      });
+    } catch (error) {
+      if (error?.code !== "FEE_CHANGED") throw error;
+      // The new fee on the review's rows and checks alike; nothing goes until it's confirmed again.
+      showEvmReview(review, route, error.fee);
+      return askAgain(review, error.message);
+    }
+    sent(review, hash, { firstToAccount: review.firstToAccount || undefined });
+    void followMined(route, hash);
+  }
 
   /**
-   * Sends a Hyperlane review's current step. Back to Dusk, from the EVM
-   * wallet, with the delivery fee read again as it's sent. To the EVM chain,
-   * an approval first, waited for until it's confirmed, then the transfer,
-   * checked again as it's signed: a fee that moved shows on the review, and
-   * nothing goes until it's confirmed again.
+   * Sends a Hyperlane review's current step from Dusk: an approval first,
+   * waited for until it's confirmed, then the transfer, checked again as it's
+   * signed: a fee that moved shows on the review, and nothing goes until it's
+   * confirmed again.
    */
-  async function confirmHyperlane(review, route) {
-    const token = route.hyperlane;
-    if (route.signer === "evm") {
-      let hash;
-      try {
-        hash = await sendToDusk(cfg, {
-          account: review.signer?.account,
-          amount: review.amountLux,
-          beforeSend: unchanged(review),
-          reads: services.hyperlane,
-          recipient: review.destination,
-          reviewedFee: review.deliveryFee ?? null,
-          token,
-        });
-      } catch (error) {
-        if (error?.code !== "FEE_CHANGED") throw error;
-        // The new fee on the review's rows and checks alike; nothing goes until it's confirmed again.
-        showEvmReview(review, route, error.fee);
-        review.busy = false;
-        review.error = error.message;
-        announce(error.message);
-        renderSheet();
-        reviews.stepShown();
-        return;
-      }
-      sent({
-        amountLux: review.amountLux.toString(),
-        destination: review.destination,
-        firstToAccount: review.firstToAccount || undefined,
-        hash,
-        parties: [evmAccount(), review.destination],
-        routeId: route.id,
-        sender: evmAccount(),
-      });
-      void followMined(route, hash);
-      return;
-    }
-    const step = review.steps[review.current];
-    if (step.kind === "approve") {
+  async function confirmHyperlaneOut(review, route) {
+    const rebuild = () => prepareHyperlaneStep(review, route);
+    if (review.steps[review.current].kind === "approve") {
       // An approval sent already is waited for again, not sent again; one that
       // failed is. Before it goes, every check the transfer after it needs is
       // made again: the route as booked, the Mailbox's room, the token.
       if (!review.approvalHash) {
-        const again = await recheckApproval(review.request, {
-          amount: review.amountLux,
-          cfg,
-          gasPrice: BigInt(review.request.gas.price),
-          node: services.node,
-          reads: services.hyperlane,
-          recipient: review.destination,
-          sender: review.signer.account,
-          token,
-        });
-        if (again.changed) {
-          // Shown again, at what's asked now: nothing goes until that's confirmed.
-          const moved = again.request.fee !== review.request.fee ? feeChanged(formatDusk(again.request.fee)) : "The approval changed since the review. Check it again.";
-          closePreparedDuskPopup();
-          rebuilding(review);
-          review.busy = false;
-          review.error = moved;
-          announce(moved);
-          renderSheet();
-          await prepareHyperlaneStep(review, route);
-          reviews.stepShown();
-          return;
-        }
+        const { changed, request } = await recheckApproval(review.request, hyperlaneDeps(review, route));
+        // Shown again, at what's asked now: nothing goes until that's confirmed.
+        if (changed) return askAgain(review, request.fee !== review.request.fee ? feeChanged(formatDusk(request.fee)) : "The approval changed since the review. Check it again.", rebuild);
         review.approvalHash = (await sendDuskContractCall(review.request, duskSendOptions(review))).hash;
       }
       review.busyLabel = "Confirming…";
@@ -2065,47 +2019,47 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       announce("Approved. Step 2 is ready.");
       renderSheet();
       reviews.stepShown();
-      await prepareHyperlaneStep(review, route);
-      return;
+      return rebuild();
     }
     try {
       // Checked again as it's signed: the route's quote must still be the reviewed one.
-      await transferRemoteRequest({
-        amount: review.amountLux,
-        cfg,
-        gasPrice: BigInt(review.request.gas.price),
-        node: services.node,
-        reads: services.hyperlane,
-        recipient: review.destination,
-        reviewedFee: review.request.fee,
-        sender: review.signer.account,
-        token,
-      });
+      await transferRemoteRequest({ ...hyperlaneDeps(review, route), reviewedFee: review.request.fee });
     } catch (error) {
       if (error?.code !== "FEE_CHANGED") throw error;
-      closePreparedDuskPopup();
-      rebuilding(review);
-      review.busy = false;
-      review.error = error.message;
-      announce(error.message);
-      renderSheet();
-      await prepareHyperlaneStep(review, route);
-      reviews.stepShown();
-      return;
+      return askAgain(review, error.message, rebuild);
     }
     const scanFrom = await headBlock(route.to.id);
     const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
-    sent({
-      amountLux: review.amountLux.toString(),
-      approvalFeeLux: review.approvalHash ? review.approvalFeeLux : undefined,
-      approvalHash: review.approvalHash ?? undefined,
-      destination: review.destination,
-      hash,
-      parties: [duskAccount(), review.destination],
-      routeId: route.id,
-      scanFrom,
-      sender: duskAccount(),
-    });
+    sent(review, hash, { approvalFeeLux: review.approvalHash ? review.approvalFeeLux : undefined, approvalHash: review.approvalHash ?? undefined, scanFrom });
+  }
+
+  /**
+   * What a claim's review says of `pending`, held for `account`, as `signer`
+   * claims it for at most `maxLux`: what moves and whom it pays, in full; for
+   * another account, that you pay only the network fee. No amount where
+   * `pending` isn't read.
+   */
+  function claimView(route, { account, maxLux, pending, signer }) {
+    const own = signer === account;
+    const amount = pending === null ? "" : formatUnitsGrouped(pending, route.amountDecimals);
+    const { symbol } = route.token;
+    return {
+      amountLux: pending,
+      feeRows: [{ key: "fee", label: "Network fee", value: upToFee(maxLux) }],
+      lead: { amount, chain: "dusk", label: "You claim", notYours: own ? "" : "Not your account: you pay only the network fee", payee: account, unit: symbol },
+      privacy: own ? "Public: your account and the amount" : PUBLIC_LINE,
+      step: { confirmLabel: own && amount ? `Claim ${amount} ${symbol}` : "Claim for it", title: own ? "Claim from the bridge" : "Claim for this account" },
+    };
+  }
+
+  /** A Dusk request with its call, as the review lists it to check against Dusk Wallet where the wallet can't read it. */
+  const withCall = async (route, request) => ({ call: await callDetails(request, { cfg, reads: services.hyperlane, token: route.hyperlane }), request });
+
+  /** Puts the claim `request` on its review, with what it pays out and its `call`. */
+  function showClaim(review, route, { call, request }) {
+    const { step, ...shown } = claimView(route, { account: review.claimFor, maxLux: maxFee(request.gas), pending: request.pending, signer: review.signer.account });
+    Object.assign(review, shown, { request });
+    review.steps[0] = { ...review.steps[0], ...step, call, ready: true };
   }
 
   /**
@@ -2135,67 +2089,122 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     }
     if (duskChainId() !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: false });
     const gasPrice = duskGasPrice();
-    const amountOf = (pending) => (pending === null ? "" : formatUnitsGrouped(pending, route.amountDecimals));
-    // What moves and whom it pays, in full; for another account, that you pay only the network fee.
-    const lead = (signer, pending) => ({
-      amount: amountOf(pending),
-      chain: "dusk",
-      label: "You claim",
-      notYours: signer === account ? "" : "Not your account: you pay only the network fee",
-      payee: account,
-      unit: route.token.symbol,
-    });
-    const feeRows = (maxLux) => [{ key: "fee", label: "Network fee", value: `up to ${formatMaxFee(maxLux)} DUSK` }];
-    const confirmLabel = (signer, pending) => (signer === account && pending !== null ? `Claim ${amountOf(pending)} ${route.token.symbol}` : "Claim for it");
-    const held = entry?.heldLux ? BigInt(entry.heldLux) : (formReads.reads.escrow?.held.find((each) => each.token.symbol === token.symbol)?.pending ?? null);
-    const own = account === duskAccount();
-    const review = reviews.start({
-      amountLux: held,
-      checks: [],
-      current: 0,
-      entryId: entry?.id ?? null,
-      error: "",
-      feeRows: feeRows((own ? HYPERLANE_GAS.claim : HYPERLANE_GAS.claimFor).limit * gasPrice),
-      kind: "claim",
-      // Signed on Dusk: a busy network is said.
-      warnings: duskBusy(),
-      lead: lead(duskAccount(), held),
-      privacy: own ? "Public: your account and the amount" : PUBLIC_LINE,
-      // Whose escrow it claims: what the card says is claimed, once it's sent.
-      claimFor: account,
-      routeId: route.id,
-      signer: { account: duskAccount(), wallet: "dusk" },
-      steps: [{ confirmLabel: confirmLabel(duskAccount(), held), ready: false, title: own ? "Claim from the bridge" : "Claim for this account", wait: "Preparing…", walletName: "Dusk Wallet" }],
-      sub: "",
-    });
-    openSheet("review", target);
-    await reviews.fill(
-      review,
-      async () => {
-        let signer;
-        try {
-          ({ account: signer } = await ensureDuskConnected(cfg.dusk.chainId));
-        } finally {
-          closePreparedDuskPopup();
-        }
-        review.signer = { account: signer, wallet: "dusk" };
-        const request = await claimRequest({ account, cfg, gasPrice, node: services.node, reads: services.hyperlane, signer, token });
-        return { call: await callDetails(request, { cfg, reads: services.hyperlane, token }), request, signer };
+    const pending = entry?.heldLux ? BigInt(entry.heldLux) : (formReads.reads.escrow?.held.find((each) => each.token.symbol === token.symbol)?.pending ?? null);
+    const signer = duskAccount();
+    const { step, ...shown } = claimView(route, { account, maxLux: (account === signer ? HYPERLANE_GAS.claim : HYPERLANE_GAS.claimFor).limit * gasPrice, pending, signer });
+    const review = startReview(
+      {
+        ...shown,
+        checks: [],
+        // Whose escrow it claims: what the card says is claimed, once it's sent.
+        claimFor: account,
+        entryId: entry?.id ?? null,
+        kind: "claim",
+        routeId: route.id,
+        signer: { account: signer, wallet: "dusk" },
+        steps: [duskStep(step)],
+        // Signed on Dusk: a busy network is said.
+        warnings: duskBusy(),
       },
-      ({ call, request, signer }) => {
-        review.signer = { account: signer, wallet: "dusk" };
-        review.request = request;
-        review.amountLux = request.pending;
-        review.lead = lead(signer, request.pending);
-        review.feeRows = feeRows(BigInt(request.gas.limit) * BigInt(request.gas.price));
-        review.privacy = signer === account ? "Public: your account and the amount" : PUBLIC_LINE;
-        review.steps[0] = { ...review.steps[0], call, confirmLabel: confirmLabel(signer, request.pending), ready: true, title: signer === account ? "Claim from the bridge" : "Claim for this account" };
-      },
-      (error) => {
-        review.error = friendlyWalletError(error, "dusk");
-      },
+      target,
     );
-    if (state.sheet === "review" && reviews.current === review) renderSheet();
+    await fillReview(
+      review,
+      async () => withCall(route, await claimRequest({ account, cfg, gasPrice, node: services.node, reads: services.hyperlane, signer: await duskSigner(review), token })),
+      (claim) => showClaim(review, route, claim),
+    );
+  }
+
+  /**
+   * Sends a claim of what a Hyperlane route holds, built again as it's sent:
+   * what it pays out changed, it's reviewed again. Sent, the card's box and
+   * each transfer it pays out wait for its transaction.
+   */
+  async function confirmClaim(review, route) {
+    const again = await recheckClaim(review.request, {
+      account: review.claimFor,
+      cfg,
+      node: services.node,
+      reads: services.hyperlane,
+      signer: review.signer.account,
+      token: route.hyperlane,
+    });
+    if (again.changed) {
+      showClaim(review, route, await withCall(route, again.request));
+      return askAgain(review, `The bridge now holds ${formatToken(again.request.pending, route.token)} for this account`);
+    }
+    const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
+    endReview(review);
+    claimWatch.sent(claimKey(review.routeId, review.claimFor), hash);
+    const paid = new Set([review.entryId, ...heldFor(state.activity, review.routeId, review.claimFor).map((each) => each.id)].filter(Boolean));
+    for (const id of paid) {
+      setActivity(updateActivity(id, { actionError: null, pendingAction: "claim", pendingAt: Date.now(), pendingHash: hash }));
+      track(id);
+    }
+    announce("Claim sent.");
+    render();
+  }
+
+  /** Sends a withdrawal's proof or claim, recorded for the account the review was for, which signed it. */
+  async function confirmWithdrawalAction(review) {
+    const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
+    const entry = state.activity.find((item) => item.id === review.entryId);
+    setActivity(updateActivity(review.entryId, sentActionPatch(review, hash, proofSubmitterFor)));
+    endReview(review);
+    track(review.entryId);
+    announce(review.kind === "prove" ? "Proof sent." : "Claim sent.");
+    if (state.page.page !== "transfer" && entry) globalThis.location.hash = transferHref(entry.hash);
+    else render();
+  }
+
+  /** Revokes, from the account it was reviewed for; with nothing approved any more, the wallet is asked for nothing. */
+  async function confirmRevoke(review, route) {
+    await revokeMigration(cfg.evmNetworks[route.from.id], sendOptions(review));
+    endReview(review);
+    if (state.form) state.form.approvalNote = "The approval is revoked.";
+    announce("The approval is revoked.");
+    await loadReads();
+    // Drawn again as reads land, the word keeps focus by its id.
+    root.querySelector("#approval-note")?.focus();
+  }
+
+  /** Approves, then migrates, each from the account it was reviewed for, which the wallet is asked for again once it's on the chain. */
+  async function confirmMigration(review, route) {
+    const network = cfg.evmNetworks[route.from.id];
+    const amount = formatDuskPlain(review.amountLux);
+    if (review.steps[review.current].kind === "approve") {
+      // Kept with the transfer: its gas is part of what it cost.
+      review.approvalHash = await approveMigration(network, amount, sendOptions(review));
+      // The allowance changed: read it again, with the migration's gas, whether the review goes on or closes.
+      const reread = loadReads();
+      if (endIfOutdated(review)) {
+        await reread;
+        return;
+      }
+      review.current += 1;
+      review.sub = "Approved";
+      review.busy = false;
+      announce("Approval confirmed. Step 2 is ready.");
+      await reread;
+      renderSheet();
+      reviews.stepShown();
+      return;
+    }
+    const hash = await submitMigration(network, amount, review.destination, sendOptions(review));
+    sent(review, hash, { approvalHash: review.approvalHash });
+    void followMined(route, hash);
+  }
+
+  async function confirmWithdrawal(review) {
+    const { duskAccount: destination, hash } = await submitDuskEvmWithdrawal({ ...sendOptions(review), amount: formatDuskPlain(review.amountLux), duskAccount: review.destination, fees: review.evmFees });
+    sent(review, hash, { destination, stage: "submitted" });
+  }
+
+  /** Sends a deposit to DuskEVM or a transfer to the bridge's account: the reviewed request, as the account it was reviewed for. */
+  async function confirmFromDusk(review, route) {
+    const scanFrom = await headBlock(route.to.id);
+    const { hash } = await flowOf(route).send(review.request, duskSendOptions(review));
+    sent(review, hash, { scanFrom });
   }
 
   async function confirmReview() {
@@ -2223,138 +2232,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         renderSheet();
         return;
       }
-      // A claim of what a Hyperlane route holds, built again as it's sent:
-      // what it pays out changed, it's reviewed again. Sent, the card's box
-      // and each transfer it pays out wait for its transaction.
-      if (review.kind === "claim") {
-        const again = await recheckClaim(review.request, {
-          account: review.claimFor,
-          cfg,
-          node: services.node,
-          reads: services.hyperlane,
-          signer: review.signer.account,
-          token: route.hyperlane,
-        });
-        if (again.changed) {
-          const amount = formatUnitsGrouped(again.request.pending, route.amountDecimals);
-          review.request = again.request;
-          review.amountLux = again.request.pending;
-          review.lead = { ...review.lead, amount };
-          review.steps[0] = {
-            ...review.steps[0],
-            call: await callDetails(again.request, { cfg, reads: services.hyperlane, token: route.hyperlane }),
-            confirmLabel: review.signer.account === review.claimFor ? `Claim ${amount} ${route.token.symbol}` : review.steps[0].confirmLabel,
-          };
-          review.busy = false;
-          review.error = `The bridge now holds ${formatToken(again.request.pending, route.token)} for this account`;
-          closePreparedDuskPopup();
-          announce(review.error);
-          renderSheet();
-          reviews.stepShown();
-          return;
-        }
-        const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
-        review.busy = false;
-        closeSheet();
-        claimWatch.sent(claimKey(review.routeId, review.claimFor), hash);
-        const paid = new Set([review.entryId, ...heldFor(state.activity, review.routeId, review.claimFor).map((each) => each.id)].filter(Boolean));
-        for (const id of paid) {
-          setActivity(updateActivity(id, { actionError: null, pendingAction: "claim", pendingAt: Date.now(), pendingHash: hash }));
-          track(id);
-        }
-        announce("Claim sent.");
-        render();
-        return;
-      }
-      if (route.mode === "hyperlane") return await confirmHyperlane(review, route);
-      if (review.kind === "prove" || review.kind === "finalize") {
-        const { hash } = await sendDuskContractCall(review.request, duskSendOptions(review));
-        const entry = state.activity.find((item) => item.id === review.entryId);
-        // Recorded for the account the review was for, which signed it.
-        setActivity(updateActivity(review.entryId, sentActionPatch(review, hash, proofSubmitterFor)));
-        review.busy = false;
-        closeSheet();
-        track(review.entryId);
-        announce(review.kind === "prove" ? "Proof sent." : "Claim sent.");
-        if (state.page.page !== "transfer" && entry) globalThis.location.hash = transferHref(entry.hash);
-        else render();
-        return;
-      }
-      // A revoke goes out from the account it was reviewed for; with nothing
-      // approved any more, the wallet is asked for nothing.
-      if (review.kind === "revoke") {
-        await revokeMigration(cfg.evmNetworks[route.from.id], { account: review.signer?.account, beforeSend: unchanged(review) });
-        review.busy = false;
-        closeSheet();
-        if (state.form) state.form.approvalNote = "The approval is revoked.";
-        announce("The approval is revoked.");
-        await loadReads();
-        // Drawn again as reads land, the word keeps focus by its id.
-        root.querySelector("#approval-note")?.focus();
-        return;
-      }
-      // An EVM step goes out from the account it was reviewed for, which the
-      // wallet is asked for again once it's on the chain.
-      if (route.mode === "migration") {
-        const network = cfg.evmNetworks[route.from.id];
-        const step = review.steps[review.current];
-        const amount = formatDuskPlain(review.amountLux);
-        if (step.title.startsWith("Approve")) {
-          // Kept with the transfer: its gas is part of what it cost.
-          review.approvalHash = await approveMigration(network, amount, { account: review.signer?.account, beforeSend: unchanged(review) });
-          // The allowance changed: read it again, with the migration's gas, whether the review goes on or closes.
-          const reread = loadReads();
-          if (endIfOutdated(review)) {
-            await reread;
-            return;
-          }
-          review.current += 1;
-          review.sub = "Approved";
-          review.busy = false;
-          announce("Approval confirmed. Step 2 is ready.");
-          await reread;
-          renderSheet();
-          reviews.stepShown();
-          return;
-        }
-        const hash = await submitMigration(network, amount, review.destination, { account: review.signer?.account, beforeSend: unchanged(review) });
-        sent({
-          amountLux: review.amountLux.toString(),
-          approvalHash: review.approvalHash,
-          destination: review.destination,
-          hash,
-          parties: [evmAccount(), review.destination],
-          routeId: route.id,
-          sender: evmAccount(),
-        });
-        void followMined(route, hash);
-        return;
-      }
-      if (route.mode === "duskevm-withdrawal") {
-        const result = await submitDuskEvmWithdrawal({ account: review.signer?.account, amount: formatDuskPlain(review.amountLux), beforeSend: unchanged(review), duskAccount: review.destination, fees: review.evmFees });
-        return sent({
-          amountLux: review.amountLux.toString(),
-          destination: result.duskAccount,
-          hash: result.hash,
-          parties: [evmAccount(), result.duskAccount],
-          routeId: route.id,
-          sender: evmAccount(),
-          stage: "submitted",
-        });
-      }
-      const scanFrom = await headBlock(route.mode === "duskevm-deposit" ? "dusk-evm" : route.to.id);
-      // The reviewed request, as the account it was reviewed for.
-      const send = route.mode === "duskevm-deposit" ? sendDuskContractCall : sendDuskTransfer;
-      const { hash } = await send(review.request, duskSendOptions(review));
-      return sent({
-        amountLux: review.amountLux.toString(),
-        destination: review.destination,
-        hash,
-        parties: [duskAccount(), review.destination],
-        routeId: route.id,
-        scanFrom,
-        sender: duskAccount(),
-      });
+      await CONFIRMS[review.kind](review, route);
     } catch (error) {
       if (!isOutcomeUnknownError(error)) closePreparedDuskPopup();
       if (reviews.current === review) {
@@ -2365,18 +2243,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
           review.outcomeHash = hash;
           // A proof or claim belongs to its original receipt. An approval isn't a transfer.
           if (hash && review.kind === "send" && !approving && !existingEntry && review.amountLux != null) {
-            const sender = review.signer?.account || duskAccount();
-            review.entryId = addEntry({
-              actionError: actionErrorOf(error),
-              amountLux: review.amountLux.toString(),
-              destination: review.destination,
-              hash,
-              parties: [sender, review.destination].filter(Boolean),
-              routeId: route.id,
-              sender,
-              sentHere: true,
-              status: "pending",
-            });
+            review.entryId = addEntry(sentEntry(review, hash, review.signer?.account || duskAccount(), { actionError: actionErrorOf(error), status: "pending" }));
           }
         }
         // Stopped before the wallet was asked, or refused as it went, once a
@@ -2435,14 +2302,33 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     }
   }
 
-  function sent(entry) {
-    if (reviews.current) reviews.current.busy = false;
+  /** A reviewed transfer that went out under `hash`, as it's kept. */
+  const sentEntry = (review, hash, sender, { destination = review.destination, ...more }) => ({
+    amountLux: review.amountLux.toString(),
+    destination,
+    hash,
+    parties: [sender, destination].filter(Boolean),
+    routeId: review.routeId,
+    sender,
+    sentHere: true,
+    ...more,
+  });
+
+  /** Closes a review whose step was sent. */
+  function endReview(review) {
+    review.busy = false;
     closeSheet();
-    ends.sent(entryId(entry.routeId, entry.hash));
-    addEntry({ ...entry, sentHere: true });
+  }
+
+  /** A transfer went out: it's kept, with what else is known of it, and its receipt opens. */
+  function sent(review, hash, more) {
+    const entry = sentEntry(review, hash, signerNow(routeOf(review.routeId).signer), more);
+    endReview(review);
+    ends.sent(entryId(entry.routeId, hash));
+    addEntry(entry);
     state.form = null;
     announce("Sent. The receipt follows it from here.");
-    globalThis.location.hash = transferHref(entry.hash);
+    globalThis.location.hash = transferHref(hash);
   }
 
   // -------------------------------------------------------------------------
@@ -2462,10 +2348,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       forgetConnectRefusal();
       if (duskAccount()) {
         announce("Dusk Wallet connected.");
-        const focused = globalThis.document?.activeElement;
-        if (!focused || focused === globalThis.document?.body) {
-          (slot("header").querySelector('[data-action="open-dusk"]') ?? slot("main").querySelector("#main"))?.focus({ preventScroll: true });
-        }
+        focusIfLost(slot("header").querySelector('[data-action="open-dusk"]'));
       }
     } catch (error) {
       showError(connectError(error, "dusk"), from);
@@ -2495,8 +2378,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       if (isCardPage()) refreshForm();
       else renderMain();
       if (added) announce(`DUSK added to ${evmWalletName(state.evmState)}.`);
-      const focused = globalThis.document?.activeElement;
-      if (!focused || focused === globalThis.document?.body) (slot("main").querySelector("#dusk-added") ?? slot("main").querySelector("#main"))?.focus({ preventScroll: true });
+      focusIfLost(slot("main").querySelector("#dusk-added"));
     },
   });
 
@@ -2951,7 +2833,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         const route = formRoute();
         const quote = quoteFor(route);
         if (quote.maxLux === null || quote.maxLux === undefined) return;
-        fillAmount(route.mode === "hyperlane" ? amountForUnits(quote.maxLux, route.amountDecimals) : amountForInput(quote.maxLux));
+        fillAmount(amountForUnits(quote.maxLux, route.amountDecimals));
         state.form.fromMax = maxBasis();
         refreshForm();
       },

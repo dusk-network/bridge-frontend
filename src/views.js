@@ -55,10 +55,10 @@ export const explorerLink = (href, label) =>
     ? `<a class="icon-btn" href="${html(href)}" target="_blank" rel="noreferrer" aria-label="${html(label)} (opens in a new tab)" title="Open in explorer">${icon("ext")}</a>`
     : "";
 
-/** A full address or hash: wrapped monospace, copy, explorer. */
-export function fullValue({ explorer, label, value }) {
+/** A full address or hash: wrapped monospace, copy, explorer. `copy` names it on its copy button where `label` doesn't fit. */
+export function fullValue({ copy, explorer, label, value }) {
   if (!value) return "";
-  return `<span class="fullval"><code class="mono">${html(value)}</code><span class="full-actions">${copyButton(value, label)}${explorerLink(explorer, `${label} in the explorer`)}</span></span>`;
+  return `<span class="fullval"><code class="mono">${html(value)}</code><span class="full-actions">${copyButton(value, copy ?? label)}${explorerLink(explorer, `${label} in the explorer`)}</span></span>`;
 }
 
 const statusPill = (status, word) =>

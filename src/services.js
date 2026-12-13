@@ -24,18 +24,19 @@ import { createPageWithdrawals } from "./withdrawals.js";
 // bridge screens make far fewer reads, so a smaller batch leaves headroom.
 export const MAX_BATCH = 64;
 
+/** One JSON-RPC request to `network`'s endpoint and its answer; `what` names it where it fails. */
+async function post(urls, fetch, network, what, payload) {
+  const url = urls[network];
+  if (!url) throw new Error(`No RPC is configured for ${network}.`);
+  const response = await fetch(url, { body: JSON.stringify(payload), headers: { "content-type": "application/json" }, method: "POST" });
+  if (!response.ok) throw new Error(`${what} failed with HTTP ${response.status}`);
+  return response.json();
+}
+
 /** JSON-RPC over fetch, for the EVM chains and the DuskEVM adapter. */
 export function createRpc(urls, fetch = globalThis.fetch) {
   return async function rpc(network, method, params = []) {
-    const url = urls[network];
-    if (!url) throw new Error(`No RPC is configured for ${network}.`);
-    const response = await fetch(url, {
-      body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }),
-      headers: { "content-type": "application/json" },
-      method: "POST",
-    });
-    if (!response.ok) throw new Error(`${method} failed with HTTP ${response.status}`);
-    const body = await response.json();
+    const body = await post(urls, fetch, network, method, { id: 1, jsonrpc: "2.0", method, params });
     if (body.error)
       throw Object.assign(new Error(body.error.message ?? `${method} failed`), {
         code: body.error.code,
@@ -52,18 +53,10 @@ export function createRpc(urls, fetch = globalThis.fetch) {
  */
 export function createRpcBatch(urls, fetch = globalThis.fetch) {
   return async function rpcBatch(network, calls) {
-    const url = urls[network];
-    if (!url) throw new Error(`No RPC is configured for ${network}.`);
     const results = [];
     for (let start = 0; start < calls.length; start += 20) {
       const chunk = calls.slice(start, start + 20);
-      const response = await fetch(url, {
-        body: JSON.stringify(chunk.map(({ method, params = [] }, index) => ({ id: index, jsonrpc: "2.0", method, params }))),
-        headers: { "content-type": "application/json" },
-        method: "POST",
-      });
-      if (!response.ok) throw new Error(`RPC batch failed with HTTP ${response.status}`);
-      const body = await response.json();
+      const body = await post(urls, fetch, network, "RPC batch", chunk.map(({ method, params = [] }, id) => ({ id, jsonrpc: "2.0", method, params })));
       const byId = new Map((Array.isArray(body) ? body : [body]).map((item) => [item?.id, item]));
       for (let index = 0; index < chunk.length; index += 1) {
         const item = byId.get(index);
@@ -188,13 +181,13 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
       route.mode === "hyperlane"
         ? Promise.resolve(null)
         : bridgeStatus({
-        archive,
-        cache: kept,
-        network: statusNetwork,
-        nodeUrl: cfg.dusk.nodeUrl,
-        route: route.id,
-        rpcUrl: urls[route.to.kind === "evm" ? route.to.id : route.from.id],
-      }),
+            archive,
+            cache: kept,
+            network: statusNetwork,
+            nodeUrl: cfg.dusk.nodeUrl,
+            route: route.id,
+            rpcUrl: urls[route.to.kind === "evm" ? route.to.id : route.from.id],
+          }),
     times,
     tracking,
     withdrawals,

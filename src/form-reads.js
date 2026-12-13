@@ -60,14 +60,6 @@ export function createFormReads({ services, onChange = () => {}, onPrice = () =>
       if (!fresh()) return;
       const next = await hyperlaneReads({ dusk, evm, gas, route });
       if (started === hyperlaneReadsStarted && set({ hyperlane: next })) onChange();
-      if (route.signer === "dusk" && dusk) {
-        let balance = null;
-        try {
-          balance = await services.node.accountBalance(dusk);
-        } catch {}
-        if (set({ duskBalance: balance })) onChange();
-      }
-      return;
     }
     if (route.signer === "dusk" && dusk) {
       let balance = null;
@@ -77,6 +69,7 @@ export function createFormReads({ services, onChange = () => {}, onPrice = () =>
       if (set({ duskBalance: balance })) onChange();
       return;
     }
+    if (route.mode === "hyperlane") return;
     if (route.mode === "migration" && evm) {
       let migration = null;
       try {
@@ -124,7 +117,7 @@ export function createFormReads({ services, onChange = () => {}, onPrice = () =>
   async function hyperlaneReads({ dusk, evm, gas = {}, route }) {
     const reader = services.hyperlane;
     const token = route.hyperlane;
-    const settle = (promise) => promise.then((value) => value, () => null);
+    const settle = (promise) => promise.catch(() => null);
     if (!reader) return null;
     if (route.signer === "dusk") {
       const [fee, tokenBalance, allowance] = await Promise.all([
@@ -165,12 +158,13 @@ export function createFormReads({ services, onChange = () => {}, onPrice = () =>
 
   /** Gas estimates for the amount and recipient as they are now. */
   async function estimate({ evm, gas = {}, route }) {
-    if (route.mode === "hyperlane") {
-      const mine = ++estimates;
-      const since = loads;
-      const started = ++hyperlaneReadsStarted;
-      const fresh = () => mine === estimates && since === loads;
-      try {
+    if (!evm && route.mode !== "hyperlane") return;
+    const mine = ++estimates;
+    const since = loads;
+    const fresh = () => mine === estimates && since === loads;
+    try {
+      if (route.mode === "hyperlane") {
+        const started = ++hyperlaneReadsStarted;
         // A recipient typed on the way into Dusk: its escrow, in place of the connected account's.
         if (services.hyperlane && gas.escrowFor && gas.escrowFor !== reads.escrow?.account) void escrowOf(gas.escrowFor, fresh);
         const next = await hyperlaneReads({ dusk: gas.dusk, evm, gas, route });
@@ -178,15 +172,7 @@ export function createFormReads({ services, onChange = () => {}, onPrice = () =>
           reads.hyperlane = next;
           onChange();
         }
-      } catch {}
-      return;
-    }
-    if (!evm) return;
-    const mine = ++estimates;
-    const since = loads;
-    const fresh = () => mine === estimates && since === loads;
-    try {
-      if (route.mode === "migration" && reads.migration) {
+      } else if (route.mode === "migration" && reads.migration) {
         const result = await services.evmReads.migrationGas(route.from.id, {
           allowanceWei: reads.migration.allowanceWei,
           amountWei: gas.amountWei ?? WEI_PER_LUX,

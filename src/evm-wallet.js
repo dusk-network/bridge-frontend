@@ -24,6 +24,8 @@ let chainId = null;
 let chainAsked = 0;
 let cleanup = () => {};
 let discoveryStarted = false;
+/** DUSK as a chain's own coin, where a network names none. */
+const DUSK_COIN = Object.freeze({ decimals: 18, name: "DUSK", symbol: "DUSK" });
 const RECONNECTING = new Set(["connecting", "reconnecting"]);
 const RECONNECT_WAIT_MS = 5_000;
 
@@ -64,6 +66,9 @@ const publish = () => {
   for (const listener of listeners) listener(snapshot);
 };
 
+/** The browser wallets this page's window holds, before any announces itself. */
+const injected = () => globalThis.ethereum?.providers ?? (globalThis.ethereum ? [globalThis.ethereum] : []);
+
 const rememberProvider = (candidate) => {
   if (
     candidate?.request &&
@@ -73,9 +78,7 @@ const rememberProvider = (candidate) => {
 };
 
 function discoverProviders() {
-  const injected = globalThis.ethereum;
-  for (const candidate of injected?.providers ?? (injected ? [injected] : []))
-    rememberProvider(candidate);
+  for (const candidate of injected()) rememberProvider(candidate);
 
   if (!discoveryStarted && globalThis.addEventListener) {
     discoveryStarted = true;
@@ -91,15 +94,7 @@ function discoverProviders() {
   return discoveredProviders;
 }
 
-const findProvider = () => {
-  const injected = globalThis.ethereum;
-  const candidates = injected?.providers ?? (injected ? [injected] : []);
-  return (
-    candidates.find((candidate) => candidate?.request) ??
-    discoveredProviders[0] ??
-    null
-  );
-};
+const findProvider = () => injected().find((candidate) => candidate?.request) ?? discoveredProviders[0] ?? null;
 
 function parseChainId(value) {
   if (typeof value === "number") return value;
@@ -119,10 +114,16 @@ function setChain(value) {
   chainId = value;
 }
 
+/** Asks the wallet which chain it's on, and throws where it doesn't say. */
+async function askChain() {
+  setChain(parseChainId(await provider.request({ method: "eth_chainId" })));
+  publish();
+}
+
 /**
- * Asks the wallet which chain it's on. AppKit's own network can't say: it can
- * be what AppKit saved on an earlier visit, or the first it knows, wherever
- * the wallet is.
+ * Asks the wallet which chain it's on, for whoever can do without. AppKit's
+ * own network can't say: it can be what AppKit saved on an earlier visit, or
+ * the first it knows, wherever the wallet is.
  */
 async function readWalletChain() {
   const wallet = provider;
@@ -234,22 +235,19 @@ async function initializeReown() {
     // AppKit's type for the connector the account came through, read again
     // on each connect and provider change: `WALLET_CONNECT` for a session.
     const walletConnect = () => Boolean(provider) && appKit.getWalletProviderType?.() === "WALLET_CONNECT";
-    const connected = appKit.getAccount("eip155");
-    provider = connected?.isConnected ? appKit.getWalletProvider() : null;
-    reownPicks = walletConnect();
-    account = connected?.isConnected ? (connected.address ?? null) : null;
-    setChain(null);
-    if (provider) {
+    const follow = (next) => {
+      provider = next;
+      reownPicks = walletConnect();
+      if (!provider) return;
       watch(provider);
       void readWalletChain();
-    }
+    };
+    const connected = appKit.getAccount("eip155");
+    account = connected?.isConnected ? (connected.address ?? null) : null;
+    setChain(null);
+    follow(connected?.isConnected ? appKit.getWalletProvider() : null);
     appKit.subscribeProviders((providers) => {
-      provider = providers.eip155 ?? null;
-      reownPicks = walletConnect();
-      if (provider) {
-        watch(provider);
-        void readWalletChain();
-      }
+      follow(providers.eip155 ?? null);
       publish();
     });
     appKit.subscribeAccount(({ address, isConnected }) => {
@@ -303,6 +301,13 @@ function watch(nextProvider) {
   };
 }
 
+/** Uses a browser wallet, which picks the account itself. */
+function useBrowserWallet(next) {
+  provider = next;
+  reownPicks = false;
+  watch(provider);
+}
+
 export async function initializeEvmWallet() {
   discoverProviders();
   const discovered = findProvider();
@@ -310,9 +315,7 @@ export async function initializeEvmWallet() {
     publish();
     return state();
   }
-  provider = discovered;
-  reownPicks = false;
-  watch(provider);
+  useBrowserWallet(discovered);
   return refresh();
 }
 
@@ -341,15 +344,13 @@ export async function connectEvmWallet() {
     return state();
   }
   discoverProviders();
-  provider = provider ?? findProvider();
-  if (!provider) throw new Error("Install an EVM wallet extension first.");
-  reownPicks = false;
-  watch(provider);
+  const chosen = provider ?? findProvider();
+  if (!chosen) throw new Error("Install an EVM wallet extension first.");
+  useBrowserWallet(chosen);
   const accounts = await provider.request({ method: "eth_requestAccounts" });
   account = accounts?.[0] ?? null;
   if (!account) throw new Error("The EVM wallet did not expose an account.");
-  setChain(parseChainId(await provider.request({ method: "eth_chainId" })));
-  publish();
+  await askChain();
   return state();
 }
 
@@ -374,11 +375,7 @@ export async function ensureEvmChain(network) {
             : undefined,
           chainId: hexChainId,
           chainName: network.chainName ?? network.name,
-          nativeCurrency: network.currency ?? {
-            decimals: 18,
-            name: "DUSK",
-            symbol: "DUSK",
-          },
+          nativeCurrency: network.currency ?? DUSK_COIN,
           rpcUrls: [network.rpcUrl],
         },
       ],
@@ -387,8 +384,7 @@ export async function ensureEvmChain(network) {
     await select();
   }
   // The chain the wallet says it's on, not the one asked for: it can say yes and stay.
-  setChain(parseChainId(await provider.request({ method: "eth_chainId" })));
-  publish();
+  await askChain();
   if (chainId !== network.chainId)
     throw new Error(`Your wallet is still on another chain. Switch it to ${network.chainName ?? network.name} and try again.`);
 }
@@ -502,11 +498,7 @@ export function getEvmClients(network) {
   const chain = defineChain({
     id: network.chainId,
     name: network.chainName ?? network.name,
-    nativeCurrency: network.currency ?? {
-      decimals: 18,
-      name: "DUSK",
-      symbol: "DUSK",
-    },
+    nativeCurrency: network.currency ?? DUSK_COIN,
     rpcUrls: { default: { http: [network.rpcUrl] } },
     blockExplorers: network.explorerUrl
       ? { default: { name: "Explorer", url: network.explorerUrl } }

@@ -110,6 +110,9 @@ const shortFee = (lux, round) => formatShared(lux, { locale: amountLocale(), rou
  */
 export const formatMaxFee = (lux) => (BigInt(lux) > 0n ? shortFee(lux, "up") : "0");
 
+/** That fee as the page says it: "up to 0.051 DUSK". */
+export const upToFee = (lux) => `up to ${formatMaxFee(lux)} DUSK`;
+
 /** The same, for a fee DuskEVM counts in wei: up to the Lux above it, so it never reads lower. */
 export const formatMaxFeeWei = (wei) => formatMaxFee((BigInt(wei) + WEI_PER_LUX - 1n) / WEI_PER_LUX);
 

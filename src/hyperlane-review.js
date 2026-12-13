@@ -7,12 +7,13 @@
 import { encodeBase58 } from "@dusk-network/networks/account";
 import { formatContractId } from "@dusk-network/networks/format";
 
+import { toHex } from "./data-driver.js";
 import { amountForUnits, formatDusk, formatToken } from "./format.js";
 import { duskRecipientHash, readTransferRemoteArgs } from "./hyperlane.js";
 import { approveRequest, claimRequest } from "./hyperlane-requests.js";
 import { networkName } from "./names.js";
 import { reviewChecks } from "./page-models.js";
-import { buildQuote } from "./quote.js";
+import { buildQuote, reviewFees } from "./quote.js";
 import { argsSummary, transferRemoteLines } from "./wallet-lines.js";
 
 /**
@@ -34,18 +35,15 @@ export function evmReviewParts(route, { amountLux, cfg, destination, duskAccount
     evm: { deliveryFeeWei: fee, gas: read.gas ?? null, gasCoinWei: state.gasCoinWei ?? null, priceWei: state.gasPriceWei ?? null },
     timing,
   });
+  const ready = fee !== null && fee !== undefined;
   return {
     checks: reviewChecks(route, { cfg, destination, duskAccount, evm, quote, reads: { ...reads, hyperlane: read } }),
     deliveryFee: fee,
-    feeRows: quote.rows.filter((row) => !["send", "receive"].includes(row.key)),
-    fees: quote.fees ?? null,
+    ...reviewFees(quote),
     firstToAccount: registered === false,
     // What the wallet is asked for, once the fee is read.
-    lines:
-      fee === null || fee === undefined
-        ? null
-        : transferRemoteLines({ amount: amountLux, cfg, recipientHash: duskRecipientHash(destination), token: route.hyperlane, value: fee }),
-    ready: fee !== null && fee !== undefined,
+    lines: ready ? transferRemoteLines({ amount: amountLux, cfg, recipientHash: duskRecipientHash(destination), token: route.hyperlane, value: fee }) : null,
+    ready,
   };
 }
 
@@ -109,12 +107,11 @@ export async function recheckClaim(reviewed, deps) {
  */
 export async function recheckApproval(reviewed, deps) {
   const request = await approveRequest(deps);
-  const hex = (bytes) => Array.from(bytes ?? [], (byte) => byte.toString(16).padStart(2, "0")).join("");
   const same =
     Boolean(reviewed) &&
     reviewed.contractId === request.contractId &&
     reviewed.fnName === request.fnName &&
-    hex(reviewed.fnArgs) === hex(request.fnArgs) &&
+    toHex(reviewed.fnArgs) === toHex(request.fnArgs) &&
     reviewed.fee === request.fee;
   return { changed: !same, request };
 }
