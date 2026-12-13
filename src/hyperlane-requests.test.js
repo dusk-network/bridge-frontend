@@ -124,22 +124,23 @@ test("an account claims its own escrow with claim_pending, and another claims it
 test("Dusk Wallet gets the request the review showed, with its deposit, and shows it as a call to the route", async () => {
   const sent = [];
   useDuskWallet({
-    async connect() {},
+    async ensureChain() {},
     async refresh() {},
-    async sendContractCall(params) {
+    async sendTransaction(params) {
       sent.push(params);
       return { hash: "c".repeat(64) };
     },
-    state: { authorized: true, chainId: "dusk:2", selectedProfile: { account: SENDER } },
-    async switchChain() {},
+    state: { session: { status: "connected", profile: { account: SENDER } } },
   });
   const request = await transfer(T.DUSK, {}, { amount: DUSK });
   await sendDuskContractCall(request, { account: SENDER });
   assert.deepEqual(sent, [
     {
+      kind: "contract_call",
       contractId: `0x${T.DUSK.dusk.route}`,
       deposit: (DUSK + FEE).toString(),
       display: { label: "Bridge 1 DUSK to Sepolia", recipient: EVM },
+      expected: { account: SENDER, chainId: "dusk:1" },
       fnArgs: `0x${toHex(request.fnArgs)}`,
       fnName: "transfer_remote",
       gas: { limit: "5000000", price: "1" },

@@ -193,6 +193,18 @@ function withDeploymentRoutes(net, { evmNetworks, service }) {
   return JSON.stringify(routes) === JSON.stringify(net.routes) ? net : { ...net, routes };
 }
 
+function webWalletConnectUrl(profile, wallet) {
+  const fallback = wallet ? `${String(wallet).replace(/\/+$/u, "")}/connect.html` : "";
+  const raw = value("VITE_DUSK_WEB_WALLET_CONNECT_URL", fallback);
+  try {
+    const { protocol, hostname } = new URL(raw);
+    if (profile === "mainnet" && /testnet|sepolia/iu.test(hostname)) return "";
+    return protocol === "http:" || protocol === "https:" ? raw : "";
+  } catch {
+    return "";
+  }
+}
+
 export function loadConfig() {
   const requested = value("VITE_BRIDGE_PROFILE", "mainnet").toLowerCase();
   const profile = requested === "testnet" ? "testnet" : "mainnet";
@@ -202,6 +214,8 @@ export function loadConfig() {
     chainId: value("VITE_DUSK_CHAIN_ID", `dusk:${net.chainId}`),
     explorerUrl: value("VITE_DUSK_EXPLORER_URL", net.apps.explorer),
     nodeUrl: value("VITE_DUSK_NODE_URL", net.urls.node),
+    webWalletAllowLocalHttp: value("VITE_DUSK_WEB_WALLET_ALLOW_LOCAL_HTTP").toLowerCase() === "true",
+    webWalletConnectUrl: webWalletConnectUrl(profile, net.apps.wallet),
   });
 
   // The chains this network's routes reach; a deployment can change their

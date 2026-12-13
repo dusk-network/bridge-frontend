@@ -318,3 +318,39 @@ test("DuskEVM's L1 RPC is the one the network's file names, unless a setting nam
   assert.equal(keyed.duskEvm.enabled, true);
   assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSKEVM_L1_BRIDGE_RPC_URL: "https://l1.example.org/" }).cfg.duskEvm.l1BridgeRpcUrl, "https://l1.example.org/");
 });
+
+test("the standalone Dusk Web Wallet popup URL follows the network's file, stays HTTPS by default, and can be overridden or turned off", () => {
+  const main = withConfig({ VITE_BRIDGE_PROFILE: "mainnet" }).cfg;
+  const testNet = withConfig({ VITE_BRIDGE_PROFILE: "testnet" }).cfg;
+  assert.equal(main.dusk.webWalletConnectUrl, `${networks.mainnet.apps.wallet}/connect.html`);
+  assert.equal(testNet.dusk.webWalletConnectUrl, `${networks.testnet.apps.wallet}/connect.html`);
+  assert.doesNotMatch(main.dusk.webWalletConnectUrl, TESTNET_HOSTS);
+  assert.equal(main.dusk.webWalletAllowLocalHttp, false);
+  assert.equal(testNet.dusk.webWalletAllowLocalHttp, false);
+
+  // `none`, malformed URLs, and non-HTTP(S) schemes disable the web-wallet popup fallback; local HTTP is opt-in only.
+  assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSK_WEB_WALLET_CONNECT_URL: "none" }).cfg.dusk.webWalletConnectUrl, "");
+  assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSK_WEB_WALLET_CONNECT_URL: "not a url" }).cfg.dusk.webWalletConnectUrl, "");
+  assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSK_WEB_WALLET_CONNECT_URL: "javascript:alert(1)" }).cfg.dusk.webWalletConnectUrl, "");
+  // Safari 16.4–17.x does not implement URL.parse(); loadConfig must not depend on it.
+  const origUrlParse = URL.parse;
+  try {
+    URL.parse = undefined;
+    assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "mainnet" }).cfg.dusk.webWalletConnectUrl, `${networks.mainnet.apps.wallet}/connect.html`);
+    assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSK_WEB_WALLET_CONNECT_URL: "not a url" }).cfg.dusk.webWalletConnectUrl, "");
+  } finally {
+    URL.parse = origUrlParse;
+  }
+  // Mainnet refuses testnet/sepolia wallet URL overrides.
+  assert.equal(
+    withConfig({ VITE_BRIDGE_PROFILE: "mainnet", VITE_DUSK_WEB_WALLET_CONNECT_URL: `${networks.testnet.apps.wallet}/connect.html` }).cfg.dusk.webWalletConnectUrl,
+    "",
+  );
+  const local = withConfig({
+    VITE_BRIDGE_PROFILE: "testnet",
+    VITE_DUSK_WEB_WALLET_ALLOW_LOCAL_HTTP: "true",
+    VITE_DUSK_WEB_WALLET_CONNECT_URL: "http://127.0.0.1:4173/wallet/connect.html",
+  }).cfg;
+  assert.equal(local.dusk.webWalletConnectUrl, "http://127.0.0.1:4173/wallet/connect.html");
+  assert.equal(local.dusk.webWalletAllowLocalHttp, true);
+});

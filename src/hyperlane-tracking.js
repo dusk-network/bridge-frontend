@@ -83,11 +83,12 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
     const call = tx.callData;
     const args = call?.fnName === "transfer_remote" && bare(call.contractId) === token.dusk.route ? readTransferRemoteArgs(call.data ?? "") : null;
     if (!args || args.destination !== cfg.hyperlane.evm.domain) return failed(NOT_A_TRANSFER, { sourceAt });
-    const deposit = BigInt(tx.json?.deposit ?? 0);
-    const fee = token.native ? deposit - args.amount : deposit;
+    const hasDeposit = tx.json?.deposit !== undefined && tx.json?.deposit !== null;
+    const deposit = hasDeposit ? BigInt(tx.json.deposit) : null;
+    const fee = deposit === null ? null : token.native ? deposit - args.amount : deposit;
     const patch = {
       amountLux: args.amount.toString(),
-      bridgeFeeLux: (fee > 0n ? fee : 0n).toString(),
+      ...(fee !== null ? { bridgeFeeLux: (fee > 0n ? fee : 0n).toString() } : {}),
       destination: args.recipient ?? args.recipient32,
       feeLux: feeOf(tx),
       sender: tx.json?.sender,

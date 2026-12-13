@@ -1165,13 +1165,44 @@ test("a Dusk recipient handed over in the link is shown by its account, and said
 test("with more than one Dusk wallet to choose from, each button shows its own wallet's name and ID, and chooses that wallet", () => {
   const sheet = walletsSheet({ wallets: [{ id: "a", name: "Dusk Wallet", rdns: "network.dusk.wallet" }, { id: "b<", name: "Piewallet", rdns: "com.piewallet" }] });
   // What a press chooses, read as the page's handler reads it, beside what that button shows.
-  const buttons = [...sheet.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)];
-  assert.deepEqual(buttons.map(([, id, shown]) => [decode(id), textOf(shown)]), [
+  const choices = (sheet) => [...sheet.matchAll(/<button\b[^>]*\bdata-action="choose-dusk"[^>]*\bdata-wallet="([^"]*)"[^>]*>([\s\S]*?)<\/button>/gu)]
+    .map(([, id, shown]) => [decode(id), textOf(shown)]);
+  assert.deepEqual(choices(sheet), [
     ["a", "Dusk Wallet network.dusk.wallet"],
     ["b<", "Piewallet com.piewallet"],
   ]);
   // A wallet's own words can't break out of the attribute.
   assert.ok(sheet.includes('data-wallet="b&lt;"'));
+
+  // Typed transports display clean transport labels, adding rdns only when two wallets share a transport.
+  const multi = walletsSheet({
+    wallets: [
+      { id: "ext", name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension" },
+      { id: "web", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web" },
+      { id: "mob", name: "Dusk Mobile", rdns: "network.dusk.mobile", transport: "mobile" },
+    ],
+  });
+  assert.deepEqual(choices(multi), [
+    ["ext", "Dusk Wallet Browser extension"],
+    ["web", "Dusk Web Wallet Web wallet"],
+    ["mob", "Dusk Mobile Mobile wallet"],
+  ]);
+
+  const twoExtensions = walletsSheet({
+    preferredMissing: true,
+    wallets: [
+      { id: "ext-1", name: "Dusk Wallet", rdns: "network.dusk.wallet", transport: "extension" },
+      { id: "ext-2", name: "Piewallet", rdns: "com.pie<wallet>", transport: "extension" },
+      { id: "web", name: "Dusk Web Wallet", rdns: "network.dusk.web-wallet", transport: "web" },
+    ],
+  });
+  assert.deepEqual(choices(twoExtensions), [
+    ["ext-1", "Dusk Wallet Browser extension · network.dusk.wallet"],
+    ["ext-2", "Piewallet Browser extension · com.pie<wallet>"],
+    ["web", "Dusk Web Wallet Web wallet"],
+  ]);
+  assert.ok(twoExtensions.includes("com.pie&lt;wallet&gt;"));
+  assert.match(twoExtensions, /The wallet you used here before isn't available\./u);
 });
 
 // That a fee or the network says something before sending: by a short phrase each.

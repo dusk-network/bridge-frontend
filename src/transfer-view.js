@@ -4,9 +4,11 @@
 // and how long the route takes on this network; no balances, no network
 // requests.
 
+import { isDuskError } from "@dusk/connect";
 import { claimText, evmAddressOf } from "@dusk-network/networks/duskevm";
 import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/networks/format";
 
+import { isOutcomeUnknownError, isPopupBlockedCancelledError } from "./dusk-wallet.js";
 import {
   clockChangeBetween,
   clockChangeNote,
@@ -81,20 +83,39 @@ export const CONNECT_CANCELLED = "Cancelled in your wallet";
 /** What it says when you reject a later step: the approval before it did go out. */
 export const LATER_STEP_CANCELLED = "Cancelled. The approval stays; it won't ask again";
 
+/** What it says when a send's outcome could not be confirmed (e.g. popup closed mid-broadcast or node error). */
+export const OUTCOME_UNKNOWN_ERROR =
+  "Couldn't confirm whether this transaction was sent. Check your wallet activity or the explorer before trying again.";
+
+/** What it says when the user closed Bridge's own "Continue in Dusk Wallet" sheet before the wallet opened. */
+export const POPUP_BLOCKED_CANCELLED = "Cancelled. Dusk Wallet wasn't opened.";
+
+/** What it says when the browser or in-app WebView blocked opening the Dusk Web Wallet popup. */
+export const POPUP_BLOCKED_ERROR =
+  "Your browser blocked the Dusk Wallet window. Allow popups for this site, or open this page in Safari or Chrome.";
+
 /** Whether the wallet's user rejected the request (4001), however the wallet wrapped it. */
 export const walletCancelled = (error) =>
   [error?.code, error?.cause?.code, error?.cause?.cause?.code].includes(4001) || error?.name === "UserRejectedRequestError";
 
 /** What a proof or claim that wasn't sent keeps on its transfer: that you cancelled it, or why it failed. */
-export const actionErrorOf = (error) => (walletCancelled(error) ? WALLET_CANCELLED : error?.message ?? String(error));
+export const actionErrorOf = (error) =>
+  isOutcomeUnknownError(error)
+    ? OUTCOME_UNKNOWN_ERROR
+    : isPopupBlockedCancelledError(error)
+      ? POPUP_BLOCKED_CANCELLED
+      : walletCancelled(error)
+        ? WALLET_CANCELLED
+        : error?.message ?? String(error);
 
 /**
  * What changed when Dusk Connect sent nothing because Dusk Wallet switched
  * network, locked or changed accounts while a request was under way, or "".
  */
 export function duskWalletChanged(error) {
-  const reason = error?.data?.reason;
+  const reason = error?.reason ?? error?.data?.reason;
   if (reason === "network_changed") return "Dusk Wallet switched network";
+  if (reason === "context_changed") return "Dusk Wallet switched network or account";
   if (reason === "session_changed") return "Dusk Wallet locked or changed accounts";
   return "";
 }
@@ -103,7 +124,10 @@ export function duskWalletChanged(error) {
 export function friendlyWalletError(error, wallet = "dusk") {
   const codes = [error?.code, error?.cause?.code, error?.cause?.cause?.code];
   const name = wallet === "evm" ? "EVM wallet" : "Dusk wallet";
+  if (wallet === "dusk" && isOutcomeUnknownError(error)) return OUTCOME_UNKNOWN_ERROR;
+  if (wallet === "dusk" && isPopupBlockedCancelledError(error)) return POPUP_BLOCKED_CANCELLED;
   if (walletCancelled(error)) return WALLET_CANCELLED;
+  if (wallet === "dusk" && (isDuskError(error, "popup_blocked") || error?.data?.reason === "popup_blocked")) return POPUP_BLOCKED_ERROR;
   const changed = wallet === "dusk" ? duskWalletChanged(error) : "";
   if (changed) return `${changed}. Try again.`;
   if (codes.includes(4100) || /wallet (?:is )?locked/iu.test(error?.message ?? ""))
@@ -565,14 +589,18 @@ export function transferView(entry, { account = "", cfg, locale, name = "", now 
           // What the action's button does: a withdrawal's step, or an escrow's claim.
           command: held ? "escrow-claim" : `withdrawal-${actionKind}`,
           // Rejected in the wallet: that, as the deposit says it. Refused for
-          // its gas: that, since trying again would be refused too.
+          // its gas: that, since trying again would be refused too. Unknown
+          // send outcome: preserve the check-activity/explorer warning so the
+          // receipt never claims nothing was sent.
           failure: !entry.actionError
             ? ""
-            : held && entry.claimFailedHash
-              ? claimFailedLine(entry)
-              : entry.actionError === WALLET_CANCELLED || entry.actionError === WITHDRAWAL_GAS_REFUSAL || held
-                ? held && entry.actionError !== WALLET_CANCELLED ? "The claim wasn't sent. Try again." : entry.actionError
-                : ACTION_FAILURE[entry.stage],
+            : entry.actionError === OUTCOME_UNKNOWN_ERROR
+              ? OUTCOME_UNKNOWN_ERROR
+              : held && entry.claimFailedHash
+                ? claimFailedLine(entry)
+                : entry.actionError === WALLET_CANCELLED || entry.actionError === WITHDRAWAL_GAS_REFUSAL || held
+                  ? held && entry.actionError !== WALLET_CANCELLED ? "The claim wasn't sent. Try again." : entry.actionError
+                  : ACTION_FAILURE[entry.stage],
           kind: actionKind,
           // What it does, and for whom where that's another account.
           label:

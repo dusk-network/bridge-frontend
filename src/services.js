@@ -79,6 +79,16 @@ export function proofSubmitterFor(account) {
   return account ? evmAddressOf(account).toLowerCase() : null;
 }
 
+/** Portal submitter address for the currently connected Dusk wallet profile, or null. */
+export function connectedProofSubmitter() {
+  try {
+    const session = getDuskWallet().state.session;
+    return proofSubmitterFor(session?.status === "connected" ? session.profile.account : null);
+  } catch {
+    return null;
+  }
+}
+
 export function createServices(cfg = config, { fetchDriver } = {}) {
   // Contract reads made in one task go to the node as one Multicall for Dusk
   // query, where the network has it: this page's and the withdrawals'.
@@ -105,13 +115,7 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
   const driver = ({ sha256, url }) => () => loadDriver(url, sha256);
   const withdrawals = cfg.duskEvm.enabled
     ? createPageWithdrawals(cfg, {
-        connected: () => {
-          try {
-            return proofSubmitterFor(getDuskWallet().state.selectedProfile?.account);
-          } catch {
-            return null;
-          }
-        },
+        connected: connectedProofSubmitter,
         drivers: { disputeGameFactory: driver(cfg.duskEvm.disputeGameFactoryDriver), optimismPortal: driver(cfg.duskEvm.optimismPortalDriver) },
         fetch: reads,
         maxBatch: MAX_BATCH,
