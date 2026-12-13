@@ -117,11 +117,11 @@ export function isRecoverableDuskSessionError(error) {
   );
 }
 
-export async function ensureDuskConnected(chainId = config.dusk.chainId) {
+export async function ensureDuskConnected(chainId = config.dusk.chainId, { keepOpenForFlow = false } = {}) {
   const current = getDuskWallet();
   await current.refresh().catch(() => {});
   if (current.state.session.status !== "connected") {
-    await current.connect();
+    await current.connect(keepOpenForFlow ? { keepOpenForFlow: true } : undefined);
   }
   await current.ensureChain({ chainId });
   if (current.state.session.status !== "connected") {
@@ -147,7 +147,7 @@ async function withDuskSession(operation, reviewed, beforeSend = () => {}, chain
   prepareDuskGesture({ keepOpenForFlow: true });
   let account;
   try {
-    ({ account } = await ensureDuskConnected(chainId));
+    ({ account } = await ensureDuskConnected(chainId, { keepOpenForFlow: true }));
   } catch (error) {
     closePreparedDuskPopup();
     throw error;
@@ -170,8 +170,8 @@ async function withDuskSession(operation, reviewed, beforeSend = () => {}, chain
     await current.refresh().catch(() => {});
     prepareDuskGesture({ keepOpenForFlow: true });
     try {
-      await current.connect();
-      if ((await ensureDuskConnected(chainId)).account !== account) throw moved();
+      await current.connect({ keepOpenForFlow: true });
+      if ((await ensureDuskConnected(chainId, { keepOpenForFlow: true })).account !== account) throw moved();
       beforeSend({ account });
     } catch (retryError) {
       closePreparedDuskPopup();

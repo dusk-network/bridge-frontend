@@ -1766,7 +1766,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     await reviews.fill(
       review,
       async () => {
-        const { account } = await ensureDuskConnected(cfg.dusk.chainId);
+        let account;
+        try {
+          ({ account } = await ensureDuskConnected(cfg.dusk.chainId, { keepOpenForFlow: !duskAccount() }));
+        } finally {
+          closePreparedDuskPopup();
+        }
         // From here the review is for this account: a switch while it's
         // prepared leaves it stale, and the request reads this account's proof.
         review.signer = { account, wallet: "dusk" };
@@ -2123,7 +2128,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       announce("Claim sent, waiting for Dusk.");
       return;
     }
-    if (duskChainId() !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: true });
+    if (duskChainId() !== cfg.dusk.chainId) prepareDuskGesture({ keepOpenForFlow: false });
     const gasPrice = duskGasPrice();
     const amountOf = (pending) => (pending === null ? "" : formatUnitsGrouped(pending, route.amountDecimals));
     // What moves and whom it pays, in full; for another account, that you pay only the network fee.
@@ -2162,7 +2167,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     await reviews.fill(
       review,
       async () => {
-        const { account: signer } = await ensureDuskConnected(cfg.dusk.chainId);
+        let signer;
+        try {
+          ({ account: signer } = await ensureDuskConnected(cfg.dusk.chainId));
+        } finally {
+          closePreparedDuskPopup();
+        }
         review.signer = { account: signer, wallet: "dusk" };
         const request = await claimRequest({ account, cfg, gasPrice, node: services.node, reads: services.hyperlane, signer, token });
         return { call: await callDetails(request, { cfg, reads: services.hyperlane, token }), request, signer };

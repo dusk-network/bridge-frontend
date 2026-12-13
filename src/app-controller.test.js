@@ -1463,12 +1463,13 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
   wallet.prepareProviderGesture = t.mock.fn(() => true);
   wallet.closePreparedPopup = t.mock.fn();
   let failEscrow = false;
+  let allowanceVal = 0n;
   let dispatchFeeVal = 1_000_000n;
   const network = {
     ...depositServices,
     node: { ...depositServices.node, accountBalance: async () => 50_000_000_000n },
     hyperlane: {
-      allowance: async () => 0n,
+      allowance: async () => allowanceVal,
       checkMailbox: async () => {},
       checkRoute: async () => {},
       dispatchFee: async () => dispatchFeeVal,
@@ -1487,9 +1488,10 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
 
   // 1. Preflight throw during claim Confirm closes the prepared popup cleanly
   await root.press({ action: "escrow-claim", route: "sepolia-to-dusk-usdd" });
+  const afterOpenClaim = wallet.closePreparedPopup.mock.callCount();
   failEscrow = true;
   await confirm(t, page, wallet.prepareProviderGesture);
-  assert.equal(wallet.closePreparedPopup.mock.callCount(), 1);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), afterOpenClaim + 1);
   failEscrow = false;
 
   // 2. Hyperlane approval fee change closes the prepared popup before rebuilding
@@ -1497,11 +1499,43 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
   await go("#/move/dusk-to-sepolia-eurd");
   await fillAndReview(t, page);
   dispatchFeeVal = 2_000_000n;
+  const beforeApproveFeeChange = wallet.closePreparedPopup.mock.callCount();
   await confirm(t, page, wallet.prepareProviderGesture);
-  assert.equal(wallet.closePreparedPopup.mock.callCount(), 2);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), beforeApproveFeeChange + 1);
 
   // 3. outcome_unknown on send must NOT call closePreparedPopup so wallet guidance remains visible
   wallet.sendTransaction = async () => { throw unknownError("cd".repeat(32)); };
+  const beforeUnknown = wallet.closePreparedPopup.mock.callCount();
   await confirm(t, page, wallet.prepareProviderGesture);
-  assert.equal(wallet.closePreparedPopup.mock.callCount(), 2);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), beforeUnknown);
+
+  // 4. Hyperlane step 2 (transferRemote) FEE_CHANGED closes the prepared popup before rebuilding
+  await root.press({ action: "close-sheet" });
+  allowanceVal = 10_000_000_000n;
+  dispatchFeeVal = 1_000_000n;
+  await go("#/move/dusk-to-sepolia-eurd");
+  await fillAndReview(t, page);
+  dispatchFeeVal = 3_000_000n;
+  const beforeFeeChange = wallet.closePreparedPopup.mock.callCount();
+  await confirm(t, page, wallet.prepareProviderGesture);
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), beforeFeeChange + 1);
+
+  // 5. Wrong-chain openClaimReview closes the prepared popup immediately after ensureDuskConnected
+  // even when the subsequent escrow read fails!
+  wallet.state = {
+    ...wallet.state,
+    session: { ...wallet.state.session, network: { chainId: "dusk:1" } },
+  };
+  wallet.ensureChain = async ({ chainId }) => {
+    wallet.state = { ...wallet.state, session: { ...wallet.state.session, network: { chainId } } };
+    return { chainId };
+  };
+  const beforeClaimFail = wallet.closePreparedPopup.mock.callCount();
+  await root.press({ action: "close-sheet" });
+  await go("#/move/sepolia-to-dusk-usdd");
+  failEscrow = true;
+  await root.press({ action: "escrow-claim", route: "sepolia-to-dusk-usdd" });
+  await settle();
+  assert.equal(wallet.closePreparedPopup.mock.callCount(), beforeClaimFail + 1);
+  failEscrow = false;
 });

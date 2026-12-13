@@ -438,3 +438,85 @@ test("omitting the optional account still pins both resolved account and chainId
   assert.equal(connectAttempts, 0);
   conn.wallet.destroy();
 });
+
+test("disconnected sendDuskTransfer with blocked initial open reuses ONE retried popup window across connect and send", async () => {
+  const { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION } = await import("@dusk/connect/popup");
+  const connectUrl = "https://apps.testnet.dusk.network/wallet/connect.html";
+  const walletOrigin = new URL(connectUrl).origin;
+  const boot = "a".repeat(32);
+  const txHash = "ef".repeat(32);
+  let allowOpen = false;
+  let blockedPrompts = 0;
+  let windowsOpened = 0;
+  let messageListeners = [];
+
+  openPage({
+    open() {
+      if (!allowOpen) return null; // blocked until explicit retry click gesture!
+      windowsOpened++;
+      const popup = {
+        closed: false,
+        focus() {},
+        close() { this.closed = true; },
+        postMessage(raw) {
+          const msg = JSON.parse(raw);
+          if (msg.type === "REQ") {
+            queueMicrotask(() => {
+              const okRes = msg.method === "dusk_requestProfiles"
+                ? [{ account: ALICE, profileId: "p0" }]
+                : { hash: txHash };
+              const env = JSON.stringify({
+                protocol: POPUP_PROTOCOL_ID,
+                v: POPUP_PROTOCOL_VERSION,
+                type: "RES",
+                boot,
+                sessionId: msg.sessionId,
+                requestId: msg.requestId,
+                ok: true,
+                result: okRes,
+                state: { authorized: true, chainId: "dusk:2", profiles: [{ account: ALICE, profileId: "p0" }] },
+              });
+              for (const fn of [...messageListeners]) fn({ origin: walletOrigin, source: popup, data: env });
+            });
+          }
+        },
+      };
+      setTimeout(() => {
+        const ready = JSON.stringify({ protocol: POPUP_PROTOCOL_ID, v: POPUP_PROTOCOL_VERSION, type: "READY", boot });
+        for (const fn of [...messageListeners]) fn({ origin: walletOrigin, source: popup, data: ready });
+      }, 0);
+      return popup;
+    },
+  });
+  const origAdd = window.addEventListener.bind(window);
+  const origRem = window.removeEventListener.bind(window);
+  window.addEventListener = (type, fn, opts) => {
+    if (type === "message") messageListeners.push(fn);
+    return origAdd(type, fn, opts);
+  };
+  window.removeEventListener = (type, fn, opts) => {
+    if (type === "message") messageListeners = messageListeners.filter((f) => f !== fn);
+    return origRem(type, fn, opts);
+  };
+
+  useDuskWallet(null);
+  const conn = await createDuskConnection({
+    connectUrl,
+    onPopupBlocked(ctx) {
+      blockedPrompts++;
+      queueMicrotask(() => {
+        allowOpen = true;
+        try {
+          ctx.retry();
+        } finally {
+          allowOpen = false;
+        }
+      });
+    },
+  });
+  const res = await sendDuskTransfer({ amountLux: 5n, memo: "m", to: BOB }, { chainId: "dusk:2" });
+  assert.equal(res.hash, txHash);
+  assert.equal(blockedPrompts, 1);
+  assert.equal(windowsOpened, 1);
+  conn.wallet.destroy();
+});
