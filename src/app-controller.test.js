@@ -730,7 +730,7 @@ function evmWallet(t, account = EVM, { chainId = "0x2e9", refuseSwitch = false }
     sent,
     switchTo: (next) => {
       now = next;
-      told.accountsChanged?.([next]);
+      told.accountsChanged([next]);
     },
   };
 }
@@ -844,6 +844,24 @@ test("a review closes once a wallet switch changes what it would send, and nothi
     assert.deepEqual(evm.sent, [], switched);
     t.mock.timers.reset();
   }
+});
+
+test("confirm stops before preparing a popup or sending if the Dusk signer moved before any subscription closed the review", async (t) => {
+  const dusk = duskSender(ACCOUNT);
+  const gesture = t.mock.fn(() => true);
+  dusk.wallet.prepareProviderGesture = gesture;
+  const page = await openWithdrawal(t, dusk.wallet);
+  const { root, slots } = page;
+  await root.press({ action: "withdrawal-prove", id: WITHDRAWAL.id });
+  await prepared(slots);
+  t.mock.timers.tick(600);
+  // Wallet state moves without emitting a subscription event first.
+  dusk.wallet.state = { ...dusk.wallet.state, session: duskSessionOf(OTHER) };
+  await root.press({ action: "confirm" });
+  await settle();
+  assert.equal(gesture.mock.callCount(), 0);
+  assert.deepEqual(dusk.sent, []);
+  assert.match(textOf(slots.sheet.innerHTML), /switched|another/iu);
 });
 
 test("an amount Max filled in is worked out again once its call's estimate changes the fee, keeping that whole fee aside", async (t) => {
