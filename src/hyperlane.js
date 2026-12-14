@@ -6,7 +6,7 @@
 // for byte, as the deployed contracts read it (dusk-tx in
 // dusk-network/hyperlane-dusk sends the same).
 
-import { decodeBase58, isAccount } from "@dusk-network/networks/account";
+import { decodeBase58, isAccount } from "@dusk-network/app-core/account";
 import { bytesToHex, getAddress, isAddress, keccak256, parseAbi, zeroAddress } from "viem";
 import { sepolia } from "viem/chains";
 

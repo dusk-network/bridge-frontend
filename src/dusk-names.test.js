@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { decodeBase58 } from "@dusk-network/networks/account";
+import { decodeBase58 } from "@dusk-network/app-core/account";
 import { resolveAccounts } from "@duskdomains/sdk/accounts";
 import { releaseFor } from "@duskdomains/sdk/releases";
 

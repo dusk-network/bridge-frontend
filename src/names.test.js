@@ -16,13 +16,13 @@ test("each chain has one name per network", () => {
   );
   assert.deepEqual(
     { ...networkNames(profile("testnet")) },
-    { badge: "Testnet", bsc: "BNB Smart Chain", dusk: "Dusk", "dusk-evm": "DuskEVM", ethereum: "Sepolia" },
+    { badge: "Testnet", bsc: "BSC test chain", dusk: "Dusk", "dusk-evm": "DuskEVM", ethereum: "Sepolia" },
   );
 });
 
 test("a chain goes by what the network's file calls it, as the web wallet and the extension do", () => {
   // As testnet's file names its test chain, and a deployment's own name for one.
-  assert.equal(networkName({ evmNetworks: { bsc: { chainName: "BSC test chain" } }, profile: "testnet" }, "bsc"), "BSC test chain");
+  assert.equal(networkName(profile("testnet"), "bsc"), "BSC test chain");
   assert.equal(networkName(profile("mainnet", { VITE_BSC_CHAIN_NAME: "BSC" }), "bsc"), "BSC");
   for (const cfg of [profile("mainnet"), profile("testnet", DUSKEVM)])
     for (const route of buildRoutes(cfg).filter((each) => each.from.id !== "dusk" && each.from.id !== "dusk-evm"))
@@ -50,7 +50,7 @@ test("routes and tasks use the same names everywhere", () => {
   const cfg = profile("testnet", DUSKEVM);
   const routes = buildRoutes(cfg);
   const labels = new Set(routes.flatMap((route) => [route.from.label, route.to.label]));
-  assert.deepEqual([...labels].sort(), ["Dusk", "DuskEVM", "Sepolia"]);
+  assert.deepEqual([...labels].sort(), ["BSC test chain", "Dusk", "DuskEVM", "Sepolia"]);
   // A route's title names where it starts, then where it ends, as its networks are named.
   for (const route of routes) assert.match(routeTitle(cfg, route), new RegExp(`^${route.from.label}\\b.*\\b${route.to.label}$`, "u"), route.id);
   assert.equal(networkName(profile("mainnet"), "dusk-evm"), "DuskEVM");
@@ -67,11 +67,16 @@ test("the bridge has three routes: BSC both ways, Ethereum one way, and DuskEVM"
       ["ethereum", ["ethereum-to-dusk"]],
     ],
   );
-  // DuskEVM, where the network's file has it: testnet.
+  // DuskEVM, where the network's file has it: testnet, beside its BSC test
+  // chain both ways and Hyperlane's Sepolia routes.
   const withDuskEvm = profile("testnet", DUSKEVM);
   assert.deepEqual(
-    bridgeTasks(withDuskEvm, buildRoutes(withDuskEvm)).map((task) => task.id),
-    ["ethereum", "duskevm"],
+    bridgeTasks(withDuskEvm, buildRoutes(withDuskEvm)).map((task) => [task.id, task.title]),
+    [
+      ["bsc", "BSC test chain ↔ Dusk"],
+      ["ethereum", "Sepolia ↔ Dusk"],
+      ["duskevm", "Dusk ↔ DuskEVM"],
+    ],
   );
   // A link names a route by its ID, as one of the three routes, or as earlier links did.
   const opens = (name) => linkedRoute(name, tasks, routes)?.id ?? null;
@@ -91,7 +96,9 @@ test("DUSK on an EVM chain is named by its token standard", () => {
     ["bsc-to-dusk", "BEP20 DUSK", "DUSK"],
     ["dusk-to-bsc", "DUSK", "BEP20 DUSK"],
   ]);
-  assert.deepEqual(units(profile("testnet", DUSKEVM)).slice(2), [
+  assert.deepEqual(units(profile("testnet", DUSKEVM)), [
+    ["bsc-to-dusk", "BEP20 DUSK", "DUSK"],
+    ["dusk-to-bsc", "DUSK", "BEP20 DUSK"],
     ["dusk-to-dusk-evm", "DUSK", "DUSK"],
     ["dusk-evm-to-dusk", "DUSK", "DUSK"],
     // Hyperlane's move a token by its own symbol, on Sepolia too.

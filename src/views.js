@@ -6,7 +6,7 @@
 // checked, on the review and the receipt; other accounts and transactions
 // short, in full on copy, with an explorer link, in Söhne Mono.
 
-import { formatContractId, formatEvmAddress } from "@dusk-network/networks/format";
+import { formatContractId, formatEvmAddress } from "@dusk-network/app-core/format";
 
 import { NOTICE_WORDS } from "./arrival-notice.js";
 import { GLYPH, chainMark, icon, pairMark } from "./icons.js";

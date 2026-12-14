@@ -11,7 +11,7 @@
 // delivery, read as it's sent. A route's escrow is claimed by the account it
 // waits for (`claim_pending`), or, for it, by another (`claim_pending_for`).
 
-import { decodeBase58, isAccount } from "@dusk-network/networks/account";
+import { decodeBase58, isAccount } from "@dusk-network/app-core/account";
 import { getAddress } from "viem";
 
 import { formatDusk, formatToken } from "./format.js";

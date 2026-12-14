@@ -11,12 +11,12 @@ import {
 
 import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
 import { networks } from "@dusk-network/networks";
-import { encodeDepositArgs, evmAddressOf } from "@dusk-network/networks/duskevm";
+import { encodeDepositArgs, evmAddressOf } from "@dusk-network/app-core/duskevm";
 
 import { createDuskNode } from "./dusk-node.js";
 import { createScheduler, createTracking, takenByAnother } from "./tracking.js";
 import { NOT_A_DUSK_WITHDRAWAL } from "./withdrawals.js";
-import { MAINNET_BSC_BRIDGE_ACCOUNT, TESTNET_REGGIO_BRIDGE_ACCOUNT } from "./test-helpers/kit.js";
+import { MAINNET_BSC_BRIDGE_ACCOUNT, TESTNET_BSC_BRIDGE_ACCOUNT } from "./test-helpers/kit.js";
 
 const SENDER = MAINNET_BSC_BRIDGE_ACCOUNT; // any valid Dusk account works here
 const RECIPIENT = "0x3E5B8223e638CB414BEF8CF95393460cA1C3a11d";
@@ -42,13 +42,13 @@ const cfg = {
     rpcUrl: DUSKEVM_RPC,
   },
   evmNetworks: {
-    ethereum: { chainName: "Sepolia", tokenContract: "0xAced3474eA24f5d77464A0F625dEEB6EaDeE25b8" },
+    bsc: { chainName: "BSC test chain", tokenContract: networks.testnet.routes.chains.bsc.token },
   },
   service: {
-    account: TESTNET_REGGIO_BRIDGE_ACCOUNT,
+    account: TESTNET_BSC_BRIDGE_ACCOUNT,
     delaySeconds: 3_600,
     feeLux: 1_000_000_000n,
-    network: "ethereum",
+    network: "bsc",
     payoutAddress: "",
   },
   network: networks.testnet,
@@ -66,19 +66,12 @@ const bscCfg = {
   service: { account: BSC_SERVICE.account, delaySeconds: 36_000, feeLux: 1_000_000_000n, network: "bsc", payoutAddress: BSC_SERVICE.payoutAddress },
 };
 
-// Testnet with the account that pays Sepolia's migrations out, as a deployment sets it.
-const PAYER = TESTNET_REGGIO_BRIDGE_ACCOUNT;
-const payingCfg = {
-  ...cfg,
-  network: {
-    ...networks.testnet,
-    routes: { ...networks.testnet.routes, migrations: networks.testnet.routes.migrations.map((route) => ({ ...route, payoutAccount: PAYER })) },
-  },
-};
+// The account that pays testnet's BSC test chain migrations out, as its network's file names it.
+const PAYER = networks.testnet.routes.migrations.find((route) => route.chain === "bsc").payoutAccount;
 
 const ROUTES = {
   deposit: { from: { id: "dusk", kind: "dusk" }, id: "dusk-to-dusk-evm", mode: "duskevm-deposit", to: { id: "dusk-evm", kind: "evm" } },
-  migration: { from: { id: "ethereum", kind: "evm" }, id: "ethereum-to-dusk", mode: "migration", to: { id: "dusk", kind: "dusk" } },
+  migration: { from: { id: "bsc", kind: "evm" }, id: "bsc-to-dusk", mode: "migration", to: { id: "dusk", kind: "dusk" } },
   service: { from: { id: "dusk", kind: "dusk" }, id: "dusk-to-bsc", mode: "service-transfer", to: { id: "bsc", kind: "evm" } },
   withdrawal: { from: { id: "dusk-evm", kind: "evm" }, id: "dusk-evm-to-dusk", mode: "duskevm-withdrawal", to: { id: "dusk", kind: "dusk" } },
 };
@@ -179,7 +172,7 @@ const transferEntry = (hash, account, height = 4_000) => ({
   block_height: height,
   events: [
     {
-      data: { gas_spent: "1000", memo: hex(RECIPIENT), receiver: account, refund_info: null, sender: TESTNET_REGGIO_BRIDGE_ACCOUNT, value: "2000000000" },
+      data: { gas_spent: "1000", memo: hex(RECIPIENT), receiver: account, refund_info: null, sender: TESTNET_BSC_BRIDGE_ACCOUNT, value: "2000000000" },
       reverted: false,
       target: TRANSFER_CONTRACT,
       topic: "moonlight",
@@ -194,7 +187,7 @@ function duskTx(overrides = {}) {
     blockTimestamp: 1_792_980_999n,
     callData: null,
     error: null,
-    json: { receiver: TESTNET_REGGIO_BRIDGE_ACCOUNT, sender: SENDER, value: 2_000_000_000 },
+    json: { receiver: TESTNET_BSC_BRIDGE_ACCOUNT, sender: SENDER, value: 2_000_000_000 },
     memo: Buffer.from(RECIPIENT).toString("hex"),
     ...overrides,
   };
@@ -251,7 +244,7 @@ test("a migration is pending until Messina pays it out on Dusk", async () => {
   });
   const tracking = createTracking({
     archive: archive({ memos, txs: { ["ef".repeat(32)]: { blockTimestamp: 1_792_990_000, err: null } } }),
-    config: payingCfg,
+    config: cfg,
     node: node(),
     rpc: fakeRpc({
       eth_getTransactionByHash: () => ({ input }),
@@ -262,7 +255,7 @@ test("a migration is pending until Messina pays it out on Dusk", async () => {
 
   const waiting = await tracking.refresh(entry, ROUTES.migration);
   assert.equal(waiting.status, "pending");
-  assert.equal(waiting.note, "Waiting for Sepolia.");
+  assert.equal(waiting.note, "Waiting for BSC test chain.");
   // Rebuilt from the hash alone: the amount and recipient come from the call.
   assert.equal(waiting.amountLux, "3000000000");
   assert.equal(waiting.destination, SENDER);
@@ -272,7 +265,7 @@ test("a migration is pending until Messina pays it out on Dusk", async () => {
   assert.equal(mined.status, "pending");
   assert.equal(mined.note, "Waiting for the payout on Dusk.");
 
-  memos[EVM_HASH] = [payout("00".repeat(32), { receiver: TESTNET_REGGIO_BRIDGE_ACCOUNT }), payout("ef".repeat(32))];
+  memos[EVM_HASH] = [payout("00".repeat(32), { receiver: TESTNET_BSC_BRIDGE_ACCOUNT }), payout("ef".repeat(32))];
   const paid = await tracking.refresh(entry, ROUTES.migration);
   assert.equal(paid.status, "completed");
   assert.equal(paid.destinationHash, "ef".repeat(32));
@@ -290,7 +283,7 @@ test("a migration is pending until Messina pays it out on Dusk", async () => {
 
 test("a migration cancelled or replaced in the wallet after it was sent fails, with nothing moved", async () => {
   // Its hash was dropped: the chain has no receipt for it, and never will.
-  const tracking = createTracking({ archive: archive(), config: payingCfg, node: node(), rpc: fakeRpc({ eth_getTransactionByHash: () => null, eth_getTransactionReceipt: () => null }) });
+  const tracking = createTracking({ archive: archive(), config: cfg, node: node(), rpc: fakeRpc({ eth_getTransactionByHash: () => null, eth_getTransactionReceipt: () => null }) });
   const sent = { amountLux: "3000000000", destination: SENDER, hash: EVM_HASH, routeId: ROUTES.migration.id };
   assert.equal((await tracking.refresh(sent, ROUTES.migration)).status, "pending");
   for (const [replaced, note] of [["cancelled", "It was cancelled in the wallet, so nothing moved."], ["replaced", "The wallet sent another transaction in its place, so nothing moved."]]) {
@@ -301,7 +294,7 @@ test("a migration cancelled or replaced in the wallet after it was sent fails, w
   const SENDER_EVM = "0xd63b00000000000000000000000000000000df40";
   const APPROVAL = `0x${"a7".repeat(32)}`;
   const approval = { blockNumber: toHex(99n), effectiveGasPrice: toHex(1_000_000_016n), from: SENDER_EVM, gasUsed: toHex(46_182n), status: "0x1" };
-  const paid = createTracking({ archive: archive(), config: payingCfg, node: node(), rpc: fakeRpc({ eth_getTransactionReceipt: ([hash]) => (hash === APPROVAL ? approval : null) }) });
+  const paid = createTracking({ archive: archive(), config: cfg, node: node(), rpc: fakeRpc({ eth_getTransactionReceipt: ([hash]) => (hash === APPROVAL ? approval : null) }) });
   const cancelled = await paid.refresh({ ...sent, approvalHash: APPROVAL, replaced: "cancelled", sender: SENDER_EVM }, ROUTES.migration);
   assert.deepEqual([cancelled.status, cancelled.approvalFeeWei], ["failed", "46182000738912"]);
   // Only from the migration's own sender.
@@ -316,7 +309,7 @@ test("a migration is paid out by its own route's payout account, also where that
   });
   // Mainnet, with one account paying out both chains' migrations, as VITE_MIGRATION_PAYOUT_ACCOUNT sets it.
   const shared = {
-    ...payingCfg,
+    ...cfg,
     network: { ...networks.mainnet, routes: { ...networks.mainnet.routes, migrations: networks.mainnet.routes.migrations.map((route) => ({ ...route, payoutAccount: PAYER })) } },
   };
   const memos = {
@@ -962,7 +955,7 @@ const DUSK_EVM_RECEIPT = {
 
 test("a transfer that failed on its own chain keeps what it cost there, as that chain charged it", async () => {
   // A Dusk transaction that errored: its gas, at its price.
-  const service = createTracking({ config: payingCfg, node: node({ transaction: async () => duskTx({ error: "Panic", gasSpent: 2_000n, json: { fee: { gas_price: "3" }, receiver: BSC_SERVICE.account, sender: SENDER, value: 2_000_000_000 } }) }), rpc: fakeRpc({}) });
+  const service = createTracking({ config: cfg, node: node({ transaction: async () => duskTx({ error: "Panic", gasSpent: 2_000n, json: { fee: { gas_price: "3" }, receiver: BSC_SERVICE.account, sender: SENDER, value: 2_000_000_000 } }) }), rpc: fakeRpc({}) });
   const reverted = await service.refresh({ hash: DUSK_HASH, routeId: ROUTES.service.id }, ROUTES.service);
   assert.deepEqual([reverted.status, reverted.sourceFailed, reverted.feeLux], ["failed", true, "6000"]);
 

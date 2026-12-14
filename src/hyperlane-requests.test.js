@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { decodeBase58 } from "@dusk-network/networks/account";
+import { decodeBase58 } from "@dusk-network/app-core/account";
 
 import { createDriverLoader, toHex } from "./data-driver.js";
 import { sendDuskContractCall, useDuskWallet } from "./dusk-wallet.js";

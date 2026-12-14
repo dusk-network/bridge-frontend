@@ -53,5 +53,9 @@ test("a driver is only run when it matches its pinned hash", async () => {
 
   const driver = await load(portal.url, portal.sha256);
   assert.equal(toHex(driver.encodeInputFn("finalizedWithdrawals", driverJson(Array(32).fill(7)))), "07".repeat(32));
-  await assert.rejects(load(portal.url, "00".repeat(32)), /doesn't match its pinned hash/u);
+  await assert.rejects(load(portal.url, "00".repeat(32)), /SHA-256 mismatch/u);
+  // Nor without a pin to check it against (omitted, undefined, or empty).
+  await assert.rejects(load(portal.url), /sha256 must be 64 hex digits/u);
+  await assert.rejects(load(portal.url, undefined), /sha256 must be 64 hex digits/u);
+  await assert.rejects(load(portal.url, ""), /sha256 must be 64 hex digits/u);
 });

@@ -2,7 +2,7 @@
 // asked to sign and send; chain state never comes through it.
 
 import { GAS_PRICE_MINIMUM, defaultGasPrice } from "@dusk-network/app-core/gas";
-import { createArchive } from "@dusk-network/app-core/history";
+import { createArchive, parseJsonExact, readContract } from "@dusk-network/app-core/history";
 
 import { fromHex } from "./data-driver.js";
 
@@ -17,18 +17,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A transaction's own JSON is text inside the answer. Rusk writes its u64
 // amounts (value, deposit) as bare numbers, which JSON.parse rounds above
-// 2^53. An integer past that is read as its text instead; amounts are read
-// with BigInt either way.
-const LONG_INTEGER = /("(?:[^"\\]|\\.)*")|(?<![\d.eE+-])-?\d{16,}(?![\d.eE])/gu;
-
-/** JSON.parse that keeps integers past 2^53 exact, as strings. */
-export function parseJsonExact(text) {
-  return JSON.parse(
-    String(text).replace(LONG_INTEGER, (match, string) =>
-      string ?? (Number.isSafeInteger(Number(match)) ? match : `"${match}"`),
-    ),
-  );
-}
+// 2^53: app-core's parser reads an integer past that as its text instead;
+// amounts are read with BigInt either way.
+export { parseJsonExact };
 
 function normalizeHash(hash) {
   const value = String(hash ?? "").replace(/^0x/iu, "").toLowerCase();
@@ -113,21 +104,9 @@ export function createDuskNode({ url, fetch = globalThis.fetch }) {
   const archive = createArchive({ fetch, timeoutMs: QUERY_TIMEOUT_MS, url: base });
   const query = (selection) => archive.query(`query { ${selection} }`);
 
-  async function contractCall(contractId, fnName, bytes) {
-    const id = String(contractId).replace(/^0x/iu, "").toLowerCase();
-    const response = await post(`/on/contracts:${id}/${fnName}`, {
-      body: bytes,
-      headers: {
-        accept: "application/octet-stream",
-        "content-type": "application/octet-stream",
-      },
-    });
-    if (!response.ok)
-      throw new Error(
-        (await response.text()) || `Contract query failed with HTTP ${response.status}.`,
-      );
-    return new Uint8Array(await response.arrayBuffer());
-  }
+  // A contract's read-only query: rkyv bytes in and out, as app-core reads
+  // it, retried where the node is busy and its refusal kept as the error.
+  const contractCall = (contractId, fnName, args) => readContract({ args, contractId, fetch, fnName, nodeUrl: base });
 
   /**
    * The gas price Dusk Wallet starts a transaction from (`defaultGasPrice`),

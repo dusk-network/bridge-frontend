@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
 import { networks } from "@dusk-network/networks";
-import { evmAddressOf } from "@dusk-network/networks/duskevm";
+import { evmAddressOf } from "@dusk-network/app-core/duskevm";
 import { encodeAbiParameters, keccak256, toHex, toRlp } from "viem";
 
 import { driverJson, loadDataDriver } from "./data-driver.js";

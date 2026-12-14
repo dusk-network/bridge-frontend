@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { encodeDepositArgs } from "@dusk-network/networks/duskevm";
-import { withdrawalGasLimit } from "@dusk-network/networks/gas";
+import { encodeDepositArgs } from "@dusk-network/app-core/duskevm";
+import { withdrawalGasLimit } from "@dusk-network/app-core/gas";
 import { releaseFor } from "@duskdomains/sdk/releases";
 
 import { buildRoutes } from "./bridge-routes.js";
@@ -83,6 +83,7 @@ const PAYS_OUT = /\bpays? out\b/iu;
 const DUSK_ACCOUNT = (account) => `https://explorer.testnet.dusk.network/accounts/?key=${account}`;
 const DUSKEVM_ADDRESS = (address) => `https://explorer.testnet.evm.dusk.network/address/${address}`;
 const SEPOLIA_ADDRESS = (address) => `https://sepolia.etherscan.io/address/${address}`;
+const BSC_TEST_ADDRESS = (address) => `https://anvil.testnet.dusk.network/address/${address}`;
 
 /** An allowance with no limit, said as that: no amount, no 0, never that nothing's left of it. */
 function assertUnlimited(text) {
@@ -101,9 +102,13 @@ test("the card's route row gives each route its time and the coin and cost of it
   assert.doesNotMatch(line("duskevm-withdrawal"), DURATION);
   const read = { chain: { withdrawal: { finalitySeconds: 302_400, maturitySeconds: 604_800, outputSeconds: 1_700 } } };
   assert.match(line("duskevm-withdrawal", testnet, read), exactly("~7 days"));
-  // No time is known for the testnet payouts: the cost alone.
-  assert.deepEqual(amountsIn(line("service-transfer")), ["1 DUSK"]);
-  assert.doesNotMatch(line("service-transfer"), DURATION);
+  // Testnet's payout to its BSC test chain: the minute and the 0.1 DUSK fee its network's file gives it.
+  assert.match(line("service-transfer"), exactly("~1 min"));
+  assert.deepEqual(amountsIn(line("service-transfer")), ["0.1 DUSK"]);
+  // Without a time, the cost alone.
+  const untimed = profile("testnet", { ...DUSKEVM, VITE_SERVICE_BRIDGE_DELAY_SECONDS: "none" });
+  assert.doesNotMatch(line("service-transfer", untimed), DURATION);
+  // The BSC test chain's gas is paid in its own ETH.
   assert.match(line("migration"), exactly("ETH"));
   // Mainnet's own times, and the coin each EVM chain's fee is paid in.
   assert.match(line("service-transfer", mainnet), exactly("~10 hours"));
@@ -131,47 +136,47 @@ test("the review checks the facts first, shows the spender in full, names its st
   const checks = reviewChecks(route, { cfg: testnet, destination: ACCOUNT, duskAccount: ACCOUNT, evm: { account: EVM, walletName: "MetaMask" }, quote, reads });
   assert.deepEqual(checks.map((check) => check.ok), [true, true]);
   // What the wallet holds; then what both steps need, and the ETH it has.
-  assert.deepEqual(amountsIn(checks[0].html), ["2,500 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(checks[0].html), ["2,500 BEP20 DUSK"]);
   assert.deepEqual(amountsIn(checks[1].html), ["0.00023 ETH", "0.0213 ETH"]);
   // Not enough ETH is caught before the wallet opens.
   const poor = reviewChecks(route, { cfg: testnet, destination: ACCOUNT, duskAccount: ACCOUNT, evm: { account: EVM }, quote, reads: { migration: { ...reads.migration, gasCoinWei: 1n } } });
   assert.equal(poor[1].ok, false);
 
-  const { migrationContract, tokenContract } = testnet.evmNetworks.ethereum;
-  const approve = approveLines({ cfg: testnet, network: "ethereum" });
-  const migrate = migrateLines({ amountLux: lux, cfg: testnet, network: "ethereum" });
+  const { migrationContract, tokenContract } = testnet.evmNetworks.bsc;
+  const approve = approveLines({ cfg: testnet, network: "bsc" });
+  const migrate = migrateLines({ amountLux: lux, cfg: testnet, network: "bsc" });
 
-  const spender = { address: migrationContract, name: "Dusk migration contract", network: "ethereum" };
+  const spender = { address: migrationContract, name: "Dusk migration contract", network: "bsc" };
   const vm = (current) => ({
     canConfirm: true,
     cfgLinks: explorer,
     checks,
-    confirmLabel: current === 0 ? "Approve 1,000 ERC20 DUSK" : "Migrate 1,000 ERC20 DUSK",
+    confirmLabel: current === 0 ? "Approve 1,000 BEP20 DUSK" : "Migrate 1,000 BEP20 DUSK",
     feeRows: quote.rows.filter((row) => !["send", "receive"].includes(row.key)),
     privacy: PUBLIC_LINE,
     receive: { account: ACCOUNT, amount: "1,000", chain: "dusk", full: true, unit: "DUSK", where: "Dusk" },
-    send: { account: "0xd63bB1…fE8df4", amount: "1,000", chain: "ethereum", unit: "ERC20 DUSK", where: "Sepolia" },
+    send: { account: "0xd63bB1…fE8df4", amount: "1,000", chain: "bsc", unit: "BEP20 DUSK", where: "BSC test chain" },
     stepOf: stepOfReview({ current, steps: [{}, {}] }),
     steps: [
-      { current: current === 0, lines: approve, ready: true, spender, title: "Approve exactly 1,000 ERC20 DUSK", walletName: "MetaMask" },
+      { current: current === 0, lines: approve, ready: true, spender, title: "Approve exactly 1,000 BEP20 DUSK", walletName: "MetaMask" },
       { current: current === 1, lines: migrate, ready: true, title: "Migrate", walletName: "MetaMask" },
     ],
     sub: "",
   });
   const approving = reviewSheet(vm(0));
   // In view, as the security check of an approval: the spender in full, its Copy button copying exactly it, on its explorer.
-  assertShownInFull(fieldOf(approving, "Spender"), migrationContract, SEPOLIA_ADDRESS(migrationContract));
+  assertShownInFull(fieldOf(approving, "Spender"), migrationContract, BSC_TEST_ADDRESS(migrationContract));
   // The button names the step it takes, with which of the two it is; no row lists the steps.
-  assert.equal(textOf(partsOf(approving, "pri")[0]), "Approve 1,000 ERC20 DUSK 1 of 2");
+  assert.equal(textOf(partsOf(approving, "pri")[0]), "Approve 1,000 BEP20 DUSK 1 of 2");
   assert.deepEqual(fieldsOf(opened(approving)).filter((field) => ["Network", "Steps"].includes(field.label)), []);
   // Under Details, what else the wallet will show, the token in full: not the network From says, the spender above,
   // the cap the button approves, or the fee.
   const [details] = partsOf(approving, "wl-more");
   assert.deepEqual(fieldsOf(details).map((field) => field.label), ["Token"]);
-  assertShownInFull(fieldOf(details, "Token"), tokenContract, SEPOLIA_ADDRESS(tokenContract));
+  assertShownInFull(fieldOf(details, "Token"), tokenContract, BSC_TEST_ADDRESS(tokenContract));
   // The migration's, once it's the step at hand: whom it pays is in view, in full, so Details has the contract and the call.
   const migrating = reviewSheet(vm(1));
-  assert.equal(textOf(partsOf(migrating, "pri")[0]), "Migrate 1,000 ERC20 DUSK 2 of 2");
+  assert.equal(textOf(partsOf(migrating, "pri")[0]), "Migrate 1,000 BEP20 DUSK 2 of 2");
   assert.ok(textOf(migrating).split(" ").includes(ACCOUNT));
   const [then] = partsOf(migrating, "wl-more");
   assert.deepEqual(fieldsOf(then).map((field) => [field.label, field.text]), [
@@ -179,7 +184,7 @@ test("the review checks the facts first, shows the spender in full, names its st
     ["Method", "migrate"],
     ["amount", "1000000000000000000000 = 1,000 DUSK, in 18 decimals: 18 more digits than you typed."],
   ]);
-  assertShownInFull(fieldOf(then, "Interacting with"), migrationContract, SEPOLIA_ADDRESS(migrationContract));
+  assertShownInFull(fieldOf(then, "Interacting with"), migrationContract, BSC_TEST_ADDRESS(migrationContract));
   assert.ok(!approving.includes(TIMES) && !migrating.includes(TIMES));
 });
 
@@ -201,7 +206,7 @@ test("an approval not used up is offered to finish or revoke, for what it still 
   const open = openApproval(route, { allowanceWei: HALF, balanceWei: held, evm: EVM });
   const box = cardRegions(cardVmFor({ approval: open })).approval;
   // What the migration contract may still take, from which address, and both ways out.
-  assert.deepEqual(amountsIn(box), ["0.5 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(box), ["0.5 BEP20 DUSK"]);
   assert.match(textOf(box), exactly("0xd63bB1…fE8df4"));
   assert.ok(box.includes('data-action="approval-finish"') && box.includes('data-action="approval-revoke"'), box);
   // Covering the amount, it leaves one wallet step.
@@ -220,8 +225,8 @@ test("an approval not used up is offered to finish or revoke, for what it still 
   const say = (allowanceWei) => openApproval(route, { allowanceWei, balanceWei: held, evm: EVM });
   assertUnlimited(say(2n ** 256n - 1n).text);
   assertUnlimited(textOf(cardRegions(cardVmFor({ approval: say(2n ** 256n - 1n) })).approval));
-  assert.deepEqual(amountsIn(say(999n).text), ["<0.000000001 ERC20 DUSK"]);
-  assert.deepEqual(amountsIn(cardRegions(cardVmFor({ approval: say(999n) })).approval), ["<0.000000001 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(say(999n).text), ["<0.000000001 BEP20 DUSK"]);
+  assert.deepEqual(amountsIn(cardRegions(cardVmFor({ approval: say(999n) })).approval), ["<0.000000001 BEP20 DUSK"]);
   assert.doesNotMatch(cardRegions(cardVmFor({ approval: say(999n) })).approval, /approval-finish/u);
   // Nothing approved, nothing read yet, no EVM wallet, or another route: none.
   for (const none of [{ allowanceWei: 0n }, { allowanceWei: null }, { allowanceWei: HALF, evm: "" }]) assert.equal(openApproval(route, { balanceWei: held, evm: EVM, ...none }), null);
@@ -249,33 +254,33 @@ test("a review that skips Approve says which approval covers the amount, and wha
     return added && textOf(added.html);
   };
   // The approval that covers it, then what of it stays approved.
-  assert.deepEqual(amountsIn(covered("0.2", HALF)), ["0.5 ERC20 DUSK", "0.3 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(covered("0.2", HALF)), ["0.5 BEP20 DUSK", "0.3 BEP20 DUSK"]);
   const spent = covered("0.5", HALF);
-  assert.deepEqual(amountsIn(spent), ["0.5 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(spent), ["0.5 BEP20 DUSK"]);
   assert.match(spent, NOTHING_LEFT);
   assert.doesNotMatch(spent, UNLIMITED);
   const unlimited = covered("1", 2n ** 256n - 1n);
   assertUnlimited(unlimited);
   assert.match(unlimited, /\bstays approved\b/iu);
   assert.doesNotMatch(unlimited, /\b(?:expires?|ends|revoked)\b/iu);
-  assert.deepEqual(amountsIn(covered("0.5", HALF + 5n)), ["0.5 ERC20 DUSK", "<0.000000001 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(covered("0.5", HALF + 5n)), ["0.5 BEP20 DUSK", "<0.000000001 BEP20 DUSK"]);
   // A fact, read on the chain: the review still confirms.
   assert.ok(checks("0.2", HALF).every((check) => check.ok));
   // One that doesn't cover it isn't said to: the approval step replaces it, and says so.
   assert.equal(covered("1", HALF), undefined);
   assert.equal(covered("0.2", 0n), undefined);
-  assert.deepEqual(amountsIn(replacedLine(HALF, "ERC20 DUSK")), ["0.5 ERC20 DUSK"]);
-  assert.equal(replacedLine(0n, "ERC20 DUSK"), "");
+  assert.deepEqual(amountsIn(replacedLine(HALF, "BEP20 DUSK")), ["0.5 BEP20 DUSK"]);
+  assert.equal(replacedLine(0n, "BEP20 DUSK"), "");
 });
 
 test("a revoke is reviewed as its wallet shows it: an approval of 0, and nothing moves", () => {
   const route = T.migration;
-  const { migrationContract, tokenContract } = testnet.evmNetworks.ethereum;
+  const { migrationContract, tokenContract } = testnet.evmNetworks.bsc;
   const reads = { migration: { allowanceWei: 3n * 10n ** 16n, balanceWei: 10n ** 17n, gasCoinWei: 9n * 10n ** 15n, gasPriceWei: 10n ** 9n } };
   const revoke = (patch = {}, feeWei = 26_000n * 10n ** 9n) => revokeReview(route, { cfg: testnet, evm: { account: EVM }, feeWei, reads: { migration: { ...reads.migration, ...patch } }, walletName: "MetaMask" });
   const review = revoke();
   // What's approved now, of which token, from which address, on which chain: nothing moves.
-  assert.deepEqual([review.lead.amount, review.lead.unit, review.lead.chain], ["0.03", "ERC20 DUSK", "ethereum"]);
+  assert.deepEqual([review.lead.amount, review.lead.unit, review.lead.chain], ["0.03", "BEP20 DUSK", "bsc"]);
   assert.match(review.lead.line, exactly("0xd63bB1…fE8df4"));
   assert.deepEqual(amountsIn(review.lead.line), []);
   assert.deepEqual(review.feeRows.map((row) => [row.key, amountsIn(row.value)]), [["fee", ["0.000026 ETH"]]]);
@@ -286,13 +291,13 @@ test("a revoke is reviewed as its wallet shows it: an approval of 0, and nothing
   // Its sheet: what's approved now under its own label; under Details, opened, the token and the spender in full, each copied as it is.
   const sheetOf = (shown) => reviewSheet({ ...shown, canConfirm: true, cfgLinks: explorer, confirmLabel: "x", steps: shown.steps.map((item) => ({ ...item, current: true })) });
   const sheet = sheetOf(review);
-  assert.deepEqual(amountsIn(fieldOf(sheet, review.lead.label).text), ["0.03 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(fieldOf(sheet, review.lead.label).text), ["0.03 BEP20 DUSK"]);
   // Not the network the lead says, or the fee in view.
   const [details] = partsOf(sheet, "wl-more");
   assert.deepEqual(fieldsOf(details).map((field) => field.label), ["Token", "Spender", "Spending cap"]);
-  assertShownInFull(fieldOf(details, "Token"), tokenContract, SEPOLIA_ADDRESS(tokenContract));
-  assertShownInFull(fieldOf(details, "Spender"), migrationContract, SEPOLIA_ADDRESS(migrationContract));
-  assert.deepEqual(amountsIn(fieldOf(details, "Spending cap").text), ["0 ERC20 DUSK"]);
+  assertShownInFull(fieldOf(details, "Token"), tokenContract, BSC_TEST_ADDRESS(tokenContract));
+  assertShownInFull(fieldOf(details, "Spender"), migrationContract, BSC_TEST_ADDRESS(migrationContract));
+  assert.deepEqual(amountsIn(fieldOf(details, "Spending cap").text), ["0 BEP20 DUSK"]);
   // One with no limit is said as that, never as 0 or nothing, on the review and its sheet; its fee, before it's estimated, is the wallet's, in ETH.
   const unlimited = revoke({ allowanceWei: 2n ** 256n - 1n }, null);
   assertUnlimited(unlimited.lead.amount);
@@ -426,7 +431,7 @@ test("a transfer to the bridge's account lists who pays it and that account, in 
   });
   assert.deepEqual(fieldsOf(view).map((field) => field.label), ["To"]);
   assertShownInFull(fieldOf(view, "To"), mainnet.service.account, `https://explorer.dusk.network/accounts/?key=${mainnet.service.account}`);
-  assert.deepEqual([byLabel(transfer(testnet)).To.address, byLabel(transfer(testnet)).To.value], [testnet.service.account, "The bridge's account for Sepolia"]);
+  assert.deepEqual([byLabel(transfer(testnet)).To.address, byLabel(transfer(testnet)).To.value], [testnet.service.account, "The bridge's account for BSC test chain"]);
   // An account the wallet doesn't know as the bridge's: its address alone.
   const { To } = byLabel(transfer(mainnet, { to: ACCOUNT }));
   assert.deepEqual([To.address, To.value], [ACCOUNT, undefined]);
@@ -511,7 +516,7 @@ test("the review checks a balance to the Lux, as what it sends: 0.09 can't pay f
   const reads = { migration: { balanceWei: 90_082_082_000_000_000n, gasCoinWei: 10_000_000_000_000n } };
   const quote = buildQuote(route, "0.090082082", { balance: reads.migration.balanceWei, cfg: testnet });
   const checks = reviewChecks(route, { cfg: testnet, destination: ACCOUNT, duskAccount: ACCOUNT, evm: { account: EVM }, quote, reads });
-  assert.deepEqual(amountsIn(checks[0].html), ["0.090082082 ERC20 DUSK"]);
+  assert.deepEqual(amountsIn(checks[0].html), ["0.090082082 BEP20 DUSK"]);
   // Gas in the short form, where 4 decimals alone would say it has none.
   assert.deepEqual(amountsIn(checks[1].html), ["0.00001 ETH"]);
   const deposit = T["duskevm-deposit"];
@@ -550,7 +555,7 @@ test("a transfer that failed on its own chain reads as failed on its receipt, on
   // One that went through and wasn't paid out left the account: that's said, nothing received, and its own step is done.
   const service = T["service-transfer"];
   const unpaid = receiptModel({ amountLux: "2053082083", feeLux: "1859281", hash: "9e".repeat(32), id: "s", note: "The memo isn't an EVM address, so the bridge won't pay it out.", routeId: service.id, sourceAt, status: "failed" }, { cfg: testnet, route: service, url });
-  assert.deepEqual(moved(unpaid.details), ["You sent 2.053082083 DUSK", "You received 0 ERC20 DUSK"]);
+  assert.deepEqual(moved(unpaid.details), ["You sent 2.053082083 DUSK", "You received 0 BEP20 DUSK"]);
   assert.equal(unpaid.view.steps[0].state, "done");
 });
 
@@ -586,24 +591,29 @@ test("a payout that failed says what happened: nothing received, and no bridge f
   const url = "https://bridge.example.org/#/transfer/f";
   const receipt = (cfg, route, entry) => receiptModel({ feeLux: "1859281", hash: "9e".repeat(32), id: "f", routeId: route.id, status: "failed", ...entry }, { cfg, route, url });
   const rows = (...args) => receipt(...args).details.filter((row) => !row.html).map((row) => [row.label, row.value]);
-  for (const [cfg, route, token] of [[testnet, T["service-transfer"], "ERC20 DUSK"], [mainnet, routesOf(mainnet)["service-transfer"], "BEP20 DUSK"]]) {
+  // Testnet's payout to its BSC test chain charges 0.1 DUSK, mainnet's to BNB Smart Chain 1 DUSK: each with half its fee sent under it.
+  const payouts = [
+    [testnet, T["service-transfer"], "BEP20 DUSK", "0.1 DUSK", ["50000000", "0.05 DUSK", "0.051859281 DUSK"]],
+    [mainnet, routesOf(mainnet)["service-transfer"], "BEP20 DUSK", "1 DUSK", ["500000000", "0.5 DUSK", "0.501859281 DUSK"]],
+  ];
+  for (const [cfg, route, token, fee, [underLux, half, underFees]] of payouts) {
     // An invalid memo, kept before nothing received was noted: nothing received all the same.
     assert.deepEqual(rows(cfg, route, { amountLux: "2053082083", note: NO_PAYOUT["no-address"] }), [
       ["You sent", "2.053082083 DUSK"],
-      ["Bridge fee", "1 DUSK"],
+      ["Bridge fee", fee],
       ["Network fee", "0.001859281 DUSK"],
       ["You received", `0 ${token}`],
     ]);
-    // Less than the bridge fee: the bridge kept the 0.5 DUSK it was sent, no more, then and now.
+    // Less than the bridge fee: the bridge kept what it was sent, no more, then and now.
     for (const kept of [{ receivedLux: "0" }, {}]) {
-      const under = receipt(cfg, route, { amountLux: "500000000", note: NO_PAYOUT["under-fee"], ...kept });
+      const under = receipt(cfg, route, { amountLux: underLux, note: NO_PAYOUT["under-fee"], ...kept });
       assert.deepEqual(under.details.filter((row) => !row.html).map((row) => [row.label, row.value]), [
-        ["You sent", "0.5 DUSK"],
-        ["Bridge fee", "0.5 DUSK"],
+        ["You sent", half],
+        ["Bridge fee", half],
         ["Network fee", "0.001859281 DUSK"],
         ["You received", `0 ${token}`],
       ]);
-      assert.equal(under.fees.exact, "0.501859281 DUSK");
+      assert.equal(under.fees.exact, underFees);
     }
     // Never sent to the bridge's account: the bridge took nothing.
     assert.deepEqual(rows(cfg, route, { amountLux: "2053082083", note: NO_PAYOUT.elsewhere, receivedLux: "0" }), [
@@ -627,7 +637,7 @@ test("a transfer that failed on its own chain lists what that cost, as its chain
   assert.deepEqual(rows(T["duskevm-withdrawal"], { amountLux: "1008000000000", feeWei: "21777138444933323", note: "The withdrawal failed on DuskEVM. Your DUSK is still there.", stage: "failed" }), [
     ["Network fee", "0.0218 DUSK", "0.021777138444933323 DUSK"],
   ]);
-  // A transfer to Ethereum whose Dusk transaction errored: its gas at its price.
+  // A transfer to the BSC test chain whose Dusk transaction errored: its gas at its price.
   assert.deepEqual(rows(T["service-transfer"], { amountLux: "2053082083", feeLux: "6000", note: "The transfer failed on Dusk." }), [["Network fee", "0.000006 DUSK", undefined]]);
 });
 
@@ -636,20 +646,21 @@ test("a receipt says the transfer's amounts as every Dusk app does, to the Lux",
   const rows = (entry, route) => receiptModel({ hash: `0x${"0d".repeat(32)}`, id: "m", routeId: route.id, ...entry }, { cfg: testnet, route, url }).details.filter((row) => !row.html).map((row) => [row.label, row.value]);
   const service = T["service-transfer"];
   // Before it arrives: what will, worked out from what was sent. What was sent is the title's.
+  // Testnet's payout to its BSC test chain: 0.1 DUSK of the amount is the bridge's.
   assert.deepEqual(rows({ amountLux: "2053082083", feeLux: "1859281", status: "pending" }, service), [
-    ["Bridge fee", "1 DUSK"],
+    ["Bridge fee", "0.1 DUSK"],
     ["Network fee", "0.001859281 DUSK"],
-    ["You receive", "1.053082083 ERC20 DUSK"],
+    ["You receive", "1.953082083 BEP20 DUSK"],
   ]);
   // Once it has: what did; the title says what arrived, so what was sent is said here.
-  assert.deepEqual(rows({ amountLux: "2053082083", feeLux: "1859281", receivedLux: "1053082083", status: "completed" }, service), [
+  assert.deepEqual(rows({ amountLux: "2053082083", feeLux: "1859281", receivedLux: "1953082083", status: "completed" }, service), [
     ["You sent", "2.053082083 DUSK"],
-    ["Bridge fee", "1 DUSK"],
+    ["Bridge fee", "0.1 DUSK"],
     ["Network fee", "0.001859281 DUSK"],
-    ["You received", "1.053082083 ERC20 DUSK"],
+    ["You received", "1.953082083 BEP20 DUSK"],
   ]);
   // An older entry, kept before what arrived was: worked out, and said as arrived.
-  assert.deepEqual(rows({ amountLux: "2053082083", status: "completed" }, service).at(-1), ["You received", "1.053082083 ERC20 DUSK"]);
+  assert.deepEqual(rows({ amountLux: "2053082083", status: "completed" }, service).at(-1), ["You received", "1.953082083 BEP20 DUSK"]);
   // A proof's and a claim's fees are one network fee; what was sent and received is the title's, 1,008 DUSK.
   assert.deepEqual(rows({ amountLux: "1008000000000", claimFeeLux: "2000001", proveFeeLux: "1000000", status: "completed", stage: "finalized" }, T["duskevm-withdrawal"]), [
     ["Network fee", "0.003000001 DUSK"],
@@ -662,24 +673,24 @@ test("a receipt says the transfer's amounts as every Dusk app does, to the Lux",
   assert.equal(sentOf({ note: "The memo isn't an EVM address, so the bridge won't pay it out." }), true);
   assert.equal(sentOf({ sourceFailed: true }), false);
   assert.equal(sentOf({ note: "The transfer failed on Dusk." }), false);
-  // Less than the bridge fee: the bridge kept the 0.5 DUSK it was sent, no more.
-  assert.deepEqual(rows({ amountLux: "500000000", feeLux: "1859281", receivedLux: "0", status: "failed" }, service), [
-    ["You sent", "0.5 DUSK"],
-    ["Bridge fee", "0.5 DUSK"],
+  // Less than the bridge fee: the bridge kept the 0.05 DUSK it was sent, no more.
+  assert.deepEqual(rows({ amountLux: "50000000", feeLux: "1859281", receivedLux: "0", status: "failed" }, service), [
+    ["You sent", "0.05 DUSK"],
+    ["Bridge fee", "0.05 DUSK"],
     ["Network fee", "0.001859281 DUSK"],
-    ["You received", "0 ERC20 DUSK"],
+    ["You received", "0 BEP20 DUSK"],
   ]);
 });
 
 /**
- * Sepolia's migration route as `migrationFacts` asks its RPC over fetch: an
+ * The BSC test chain's migration route as `migrationFacts` asks its RPC over fetch: an
  * owner's approvals and migrations, each in a block of its own, with the
  * token's Transfer and Approval logs as an ERC-20 writes them. `pruned`: the
  * RPC refuses logs that old, as Ethereum's publicnode does a day on.
  */
 function migrationChain({ pruned = false } = {}) {
   const { contract } = testnet.network.routes.migrations.find((route) => route.id === T.migration.id);
-  const token = testnet.network.routes.chains.ethereum.token;
+  const token = testnet.network.routes.chains.bsc.token;
   const topic = (address) => `0x${address.slice(2).toLowerCase().padStart(64, "0")}`;
   const word = (value) => `0x${BigInt(value).toString(16).padStart(64, "0")}`;
   const [APPROVAL, TRANSFER] = ["0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925", "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"];
@@ -732,9 +743,9 @@ test("a migration's network fee counts the approval it spent, whichever app sign
   // Both, to the wei, as left the wallet.
   assert.deepEqual(fee(model), ["0.000093 ETH", BOTH]);
   // And the approval found on the chain, in full in its own field, copied as it is.
-  assertShownInFull(fieldOf(opened(receiptPage(model)), "Sepolia approval"), approval, `https://sepolia.etherscan.io/tx/${approval}`);
+  assertShownInFull(fieldOf(opened(receiptPage(model)), "BSC test chain approval"), approval, `https://anvil.testnet.dusk.network/tx/${approval}`);
   // Read from the deployment's own RPC; and once it's final, kept: opened again, the chain isn't asked.
-  assert.deepEqual([...new Set(chain.urls)], [testnet.evmNetworks.ethereum.rpcUrl]);
+  assert.deepEqual([...new Set(chain.urls)], [testnet.evmNetworks.bsc.rpcUrl]);
   const asked = chain.urls.length;
   assert.deepEqual(fee(await receipt(entry)), fee(model));
   assert.equal(chain.urls.length, asked);
@@ -772,7 +783,7 @@ test("a migration's network fee counts the approval it spent, whichever app sign
   for (const approvalSpentBy of [`0x${"f1".repeat(32)}`, null]) {
     const spent = receiptModel(cancel, { approvalSpentBy, cfg: testnet, route: T.migration, url: "x" });
     assert.equal(fee(spent), undefined);
-    assertShownInFull(fieldOf(opened(receiptPage(spent)), "Sepolia approval"), approval, `https://sepolia.etherscan.io/tx/${approval}`);
+    assertShownInFull(fieldOf(opened(receiptPage(spent)), "BSC test chain approval"), approval, `https://anvil.testnet.dusk.network/tx/${approval}`);
   }
 });
 
@@ -805,7 +816,7 @@ test("My transfers groups the connected accounts' transfers and offers the next 
     { amountLux: "120000000000", hash: `0x${"01".repeat(32)}`, id: "a", parties: [EVM.toLowerCase(), ACCOUNT], readyAt: Date.UTC(2026, 9, 24) / 1_000, routeId: "dusk-evm-to-dusk", stage: "ready_to_finalize", status: "pending" },
     { amountLux: "25000000000", destinationAt: Date.UTC(2026, 9, 26, 9, 31), hash: "02".repeat(32), id: "b", parties: [ACCOUNT, EVM.toLowerCase()], routeId: "dusk-to-dusk-evm", status: "completed" },
     { amountLux: "5000000000", hash: "03".repeat(32), id: "c", parties: ["someone-else"], routeId: "dusk-to-dusk-evm", status: "completed" },
-    { amountLux: "5000000000", followed: true, hash: "04".repeat(32), id: "d", parties: [], routeId: "dusk-to-ethereum", status: "pending" },
+    { amountLux: "5000000000", followed: true, hash: "04".repeat(32), id: "d", parties: [], routeId: "dusk-to-bsc", status: "pending" },
   ];
   const model = transfersModel(entries, { accounts: [ACCOUNT, EVM], cfg: testnet, locale: "en-GB", now: Date.UTC(2026, 9, 26, 10), routeOf, timeZone: "Europe/Amsterdam" });
   assert.equal(model.needs, 1);
@@ -844,16 +855,23 @@ test("a withdrawal that pays someone else waits in its own group, and counts for
 
 test("the Contracts sheet lists every address in full, under its own label, and names no one as running it", () => {
   const groups = contractGroups(testnet);
-  // The Sepolia routes are listed, as paused; Hyperlane's run.
-  assert.equal(groups[1].paused, true);
-  assert.equal(groups[3].paused, false);
+  // The BSC test chain's routes are listed, running, and so are Hyperlane's to Sepolia.
+  assert.deepEqual(groups.slice(1, 4).map((group) => [group.title, group.paused]), [
+    ["BSC test chain ↔ Dusk", false],
+    ["Dusk ↔ DuskEVM", undefined],
+    ["Dusk ↔ Sepolia (Hyperlane)", false],
+  ]);
+  // Paused, they're listed as that.
+  assert.equal(contractGroups(profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: "bsc-to-dusk,dusk-to-bsc" }))[1].paused, true);
   // Each network by its ID.
-  assert.deepEqual(groups[0].rows.map((row) => row.value.match(/[\w:]+$/u)[0]), ["dusk:2", "745", "11155111"]);
+  assert.deepEqual(groups[0].rows.map((row) => row.value.match(/[\w:]+$/u)[0]), ["dusk:2", "745", "745745", "11155111"]);
   const rows = groups.flatMap((group) => group.rows);
   for (const value of [
-    testnet.evmNetworks.ethereum.migrationContract,
-    testnet.evmNetworks.ethereum.tokenContract,
+    testnet.evmNetworks.bsc.migrationContract,
+    testnet.evmNetworks.bsc.tokenContract,
     testnet.service.account,
+    // The address the network's file says pays the route out.
+    testnet.service.payoutAddress,
     // Dusk contracts as every Dusk app writes them: all 64 hex characters without 0x.
     testnet.duskEvm.l1StandardBridgeContractId,
     testnet.duskEvm.optimismPortalContractId,
@@ -1191,7 +1209,7 @@ test("a review in DUSK shows the total Dusk Wallet asks for where it isn't the a
   // 50 DUSK to the bridge's account: its fee comes from the amount, so what leaves is the amount and the network fee.
   const service = T["service-transfer"];
   const payout = sheetFor(service, buildQuote(service, "50", { balance: 100n * 10n ** 9n, cfg: testnet, gasPrice: 1n }), EVM);
-  assert.deepEqual(["Fees", "Total"].map((label) => [fieldOf(payout, label).shown, fieldOf(payout, label).text]), [[true, "up to 1.0025 DUSK 1 DUSK of it from the amount"], [true, "up to 50.0025 DUSK"]]);
+  assert.deepEqual(["Fees", "Total"].map((label) => [fieldOf(payout, label).shown, fieldOf(payout, label).text]), [[true, "up to 0.1025 DUSK 0.1 DUSK of it from the amount"], [true, "up to 50.0025 DUSK"]]);
   // To DuskEVM, what leaves is the amount and the fee in view: no total says it again.
   const deposit = T["duskevm-deposit"];
   const plain = sheetFor(deposit, buildQuote(deposit, "1", { balance: 20n * 10n ** 9n, cfg: testnet, gasPrice: 1n }), EVM);

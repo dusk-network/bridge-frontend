@@ -29,23 +29,23 @@ remain a narrowly scoped wallet and signer.
 ## Routes
 
 One deployment serves one network (`VITE_BRIDGE_PROFILE`), and every route
-stays on that network's counterparts. There are three routes, and a fourth on
-testnet:
+stays on that network's counterparts. There are four routes, each where the
+network's file has it:
 
-- **BNB Smart Chain ↔ Dusk**, both ways: BEP20 DUSK migrates to Dusk, and
-  DUSK sent to the bridge account is paid out as BEP20 DUSK;
-- **Ethereum → Dusk**, one way, since the ERC20 contract can't mint: ERC20
-  DUSK migrates to Dusk;
+- **BNB Smart Chain ↔ Dusk**, both ways (on testnet its BSC test chain):
+  BEP20 DUSK migrates to Dusk, and DUSK sent to the bridge account is paid
+  out as BEP20 DUSK;
+- **Ethereum → Dusk**, one way, on mainnet, since the ERC20 contract can't
+  mint: ERC20 DUSK migrates to Dusk;
 - **Dusk ↔ DuskEVM**, both ways, with DuskEVM's own deposit and withdrawal;
 - **Dusk ↔ Sepolia through Hyperlane**, on testnet: DUSK, EURd and USDd, each
   both ways ([Hyperlane](#hyperlane)).
 
 | Mainnet | Testnet |
 | --- | --- |
-| BNB Smart Chain → Dusk | |
-| Dusk → BNB Smart Chain | |
-| Ethereum → Dusk | Sepolia → Dusk, not running |
-| | Dusk → Sepolia, not running |
+| BNB Smart Chain → Dusk | BSC test chain → Dusk |
+| Dusk → BNB Smart Chain | Dusk → BSC test chain |
+| Ethereum → Dusk | |
 | Dusk → DuskEVM, once DuskEVM is on mainnet | Dusk → DuskEVM |
 | DuskEVM → Dusk, once DuskEVM is on mainnet | DuskEVM → Dusk |
 | | Dusk → Sepolia through Hyperlane: DUSK, EURd, USDd |
@@ -53,7 +53,8 @@ testnet:
 
 Each chain has one name per network: Dusk and DuskEVM keep theirs next to the
 network badge, and Ethereum and BNB Smart Chain go by what the network's file
-calls them there, as the web wallet and the extension do. DUSK on them is named
+calls them there (on testnet Sepolia and the BSC test chain), as the web
+wallet and the extension do. DUSK on them is named
 by its token standard: ERC20 DUSK and BEP20 DUSK. An EVM wallet on a chain this
 network doesn't route goes by what another network's file calls it, as Ethereum
 on testnet.
@@ -63,16 +64,17 @@ The routes, and everything they use, come from the network's file in
 pinned to an exact version, as the web wallet, the wallet extension and the
 explorer take them: the chains and their endpoints, the migration contracts,
 the bridge account and its fee, the accounts that pay out each chain's
-migrations (on mainnet `2427XSRs…` for Ethereum, and for BSC the Dusk → BSC
-bridge account), DuskEVM's contracts, predeploys and drivers, and whether a
+migrations (on mainnet `2427XSRs…` for Ethereum, and for BSC, mainnet's and
+testnet's, the Dusk → BSC bridge account), DuskEVM's contracts, predeploys and drivers, and whether a
 route runs. DuskEVM's routes appear where the file has them: testnet, and
 mainnet once DuskEVM is live there.
 
 A route the file says isn't running is shown as not running: listed,
-disabled, and never opened unless a link names one. On testnet that's the
-Sepolia routes, on which nothing has been paid out since 11 Feb 2026.
-`VITE_PAUSED_ROUTES` sets the routes shown that way instead; `none` runs them
-all. Transfers already sent on a paused route are still followed.
+disabled, and never opened unless a link names one. Every route mainnet's
+and testnet's files have runs today; testnet's Sepolia migration is retired
+there, and its routes are its BSC test chain's. `VITE_PAUSED_ROUTES` sets
+the routes shown that way instead; `none` runs them all. Transfers already
+sent on a paused route are still followed.
 
 The app supports:
 
@@ -95,7 +97,8 @@ native route on Dusk and minted as a token on Sepolia (9 decimals both
 sides), and EURd and USDd, issued on Dusk as canonical DRC20s and locked in a
 collateral route each (6 decimals). Sepolia is viem's `sepolia`, and the
 network file's chain with its ID, so it keeps one name, its RPC and its
-explorer. Sepolia's own routes stay listed as they were, not running.
+explorer. Testnet has no route of its own to Sepolia: its migration and
+payout run to its BSC test chain.
 
 Its address book is the deployment's record,
 `deploy/out/dusk-testnet-sepolia/deployment.json` in
@@ -111,8 +114,8 @@ when it matches; it writes the routes' and Mailboxes' queries and reads their
 answers and events.
 
 On the card, a pair that moves more than one token offers them beside the
-amount; where Sepolia's own DUSK route runs too, each DUSK says what
-arrives. A transfer is checked before any wallet opens, since a Dusk call
+amount; where a chain's own DUSK route runs beside Hyperlane's DUSK, each
+DUSK says what arrives. A transfer is checked before any wallet opens, since a Dusk call
 that fails pays its whole gas limit:
 
 - **Dusk → Sepolia**: `transfer_remote` on the token's route, its 48 bytes
@@ -359,7 +362,7 @@ nothing, and says so.
   against the withdrawal before the page hands it to Dusk Wallet.
 
 The claim date is when the Portal takes the claim, worked out as every Dusk
-app does (`@dusk-network/networks/duskevm`): the later of the proof plus the
+app does (`@dusk-network/app-core/duskevm`): the later of the proof plus the
 Portal's proof maturity delay, and the proof's dispute game's resolution plus
 its finality delay. Both are read on Dusk, from the Portal and the game's hub,
 in one Multicall for Dusk query (once a check knows the proof's game). The
@@ -471,7 +474,7 @@ VITE_BRIDGE_PROFILE=testnet
 pauses any of their routes by ID (`dusk-to-sepolia-usdd`).
 
 The page writes times, IDs and fees as every Dusk app does
-(`@dusk-network/networks/format`): times in English words on the viewer's
+(`@dusk-network/app-core/format`): times in English words on the viewer's
 clock, with the zone ("Today, 14:05 CET", "28 Oct, 14:05 CET", the year
 only where it isn't this one); Dusk contract IDs without 0x and EVM
 addresses with their checksum, shortened as 6…6 after any 0x

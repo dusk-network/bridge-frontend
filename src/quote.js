@@ -4,8 +4,8 @@
 // after the wallet opens.
 
 import { normalizeAmount, parseDusk, readAmount } from "@dusk-network/app-core/amounts";
-import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/networks/duskevm";
-import { DEPOSIT_GAS, TRANSFER_GAS, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/networks/gas";
+import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/app-core/duskevm";
+import { DEPOSIT_GAS, TRANSFER_GAS, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/app-core/gas";
 
 import { WEI_PER_LUX, aboutFee, decimalSeparator, formatDateTime, formatDusk, formatLux, formatMaxFeeWei, formatShort, formatToken, formatUnitsGrouped, upToFee } from "./format.js";
 import { HYPERLANE_GAS, U64_MAX } from "./hyperlane.js";

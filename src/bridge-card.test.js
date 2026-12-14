@@ -7,13 +7,17 @@ import { bridgeTasks, networkName } from "./names.js";
 import { parseLocation } from "./permalink.js";
 import { entryLine } from "./views.js";
 import { DUSKEVM } from "./test-helpers/kit.js";
-import { profile } from "./test-helpers/profiles.js";
+import { profile, withSepoliaRoutes } from "./test-helpers/profiles.js";
 
 const testnet = profile("testnet", DUSKEVM);
-// The same, with the Sepolia routes running again.
+// The same, with every route running, whatever its file says.
 const running = profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: "none" });
-// Testnet without Hyperlane's routes: Sepolia's own are all it has.
-const withoutHyperlane = profile("testnet", { ...DUSKEVM, VITE_HYPERLANE_TOKENS: "none" });
+// The BSC test chain's routes paused by the one switch, without Hyperlane's routes: they're all it has besides DuskEVM.
+const BSC_ROUTES = "bsc-to-dusk,dusk-to-bsc";
+const pausedBsc = profile("testnet", { ...DUSKEVM, VITE_HYPERLANE_TOKENS: "none", VITE_PAUSED_ROUTES: BSC_ROUTES });
+// Sepolia's own DUSK routes beside Hyperlane's DUSK there, all running: two kinds of DUSK on one chain.
+const SEPOLIA_ROUTES = "ethereum-to-dusk,dusk-to-ethereum";
+const sharedSepolia = withSepoliaRoutes({ ...DUSKEVM, VITE_PAUSED_ROUTES: "none" });
 const mainnet = profile("mainnet");
 const pairs = (routes) => routes.map((route) => `${route.from.id}>${route.to.id}`);
 // What pressing the card's button does, and whether it can be pressed.
@@ -21,7 +25,8 @@ const press = (state) => (({ action, enabled }) => [action, enabled])(primaryBut
 
 test("the card pairs only the bridge's routes, in both directions where both exist", () => {
   const routes = buildRoutes(running);
-  assert.deepEqual([...new Set(pairs(routes))].sort(), ["dusk-evm>dusk", "dusk>dusk-evm", "dusk>ethereum", "ethereum>dusk"]);
+  // Testnet: its BSC test chain both ways, DuskEVM, and Sepolia through Hyperlane.
+  assert.deepEqual([...new Set(pairs(routes))].sort(), ["bsc>dusk", "dusk-evm>dusk", "dusk>bsc", "dusk>dusk-evm", "dusk>ethereum", "ethereum>dusk"]);
   const main = buildRoutes(mainnet);
   assert.deepEqual(pairs(main).sort(), ["bsc>dusk", "dusk>bsc", "ethereum>dusk"]);
 
@@ -29,6 +34,7 @@ test("the card pairs only the bridge's routes, in both directions where both exi
   const flip = (cfgRoutes, from, to) => flipRoute(cfgRoutes, routeBetween(cfgRoutes, from, to));
   assert.equal(flip(routes, "dusk", "dusk-evm").id, routeBetween(routes, "dusk-evm", "dusk").id);
   assert.equal(flip(routes, "ethereum", "dusk").id, routeBetween(routes, "dusk", "ethereum").id);
+  assert.equal(flip(routes, "bsc", "dusk").id, routeBetween(routes, "dusk", "bsc").id);
   assert.equal(flip(main, "ethereum", "dusk"), null);
   assert.equal(flip(main, "bsc", "dusk").id, routeBetween(main, "dusk", "bsc").id);
 });
@@ -137,22 +143,22 @@ test("the card stops following the wallets once a recipient is typed, as once an
   assert.equal(followsWallets(null), false);
 });
 
-test("the testnet Sepolia routes are listed but not running, behind one switch", () => {
-  const routes = buildRoutes(withoutHyperlane);
-  assert.deepEqual(routes.filter((route) => route.paused).map((route) => route.id), ["ethereum-to-dusk", "dusk-to-ethereum"]);
+test("routes paused by the one switch are listed but not running", () => {
+  const routes = buildRoutes(pausedBsc);
+  assert.deepEqual(routes.filter((route) => route.paused).map((route) => route.id), ["bsc-to-dusk", "dusk-to-bsc"]);
   const current = routeBetween(routes, "dusk", "dusk-evm");
-  const sepoliaChoice = (route, side) => assetChoices(routes, route, side)[0].networks.find((choice) => choice.network === "ethereum");
-  assert.deepEqual(sepoliaChoice(current, "from"), { disabled: true, id: "ethereum-to-dusk", network: "ethereum", note: "ERC20 DUSK", selected: false });
-  assert.deepEqual(sepoliaChoice(current, "to"), { disabled: true, id: "dusk-to-ethereum", network: "ethereum", note: "ERC20 DUSK", selected: false });
+  const bscChoice = (route, side) => assetChoices(routes, route, side)[0].networks.find((choice) => choice.network === "bsc");
+  assert.deepEqual(bscChoice(current, "from"), { disabled: true, id: "bsc-to-dusk", network: "bsc", note: "BEP20 DUSK", selected: false });
+  assert.deepEqual(bscChoice(current, "to"), { disabled: true, id: "dusk-to-bsc", network: "bsc", note: "BEP20 DUSK", selected: false });
   // Never opened by itself, and not offered under the card.
   assert.equal(pairs([defaultPair(routes, { evm: true })])[0], "dusk>dusk-evm");
   assert.deepEqual(entryRoutes(routes, routeBetween(routes, "dusk", "dusk-evm")), []);
   // A link to one opens it, and it sends nothing.
-  const sepolia = cardRoute(parseLocation("#/move/migrate"), bridgeTasks(withoutHyperlane, routes), routes);
-  assert.equal(sepolia.id, "ethereum-to-dusk");
-  assert.deepEqual(press({ amountLux: 1n, destination: "x", duskInstalled: true, route: sepolia, signerConnected: true }), [null, false]);
+  const migration = cardRoute(parseLocation("#/move/migrate"), bridgeTasks(pausedBsc, routes), routes);
+  assert.equal(migration.id, "bsc-to-dusk");
+  assert.deepEqual(press({ amountLux: 1n, destination: "x", duskInstalled: true, route: migration, signerConnected: true }), [null, false]);
   // On its own page the network stays chosen, not disabled.
-  assert.deepEqual(sepoliaChoice(sepolia, "from"), { disabled: false, id: "ethereum-to-dusk", network: "ethereum", note: "ERC20 DUSK", selected: true });
+  assert.deepEqual(bscChoice(migration, "from"), { disabled: false, id: "bsc-to-dusk", network: "bsc", note: "BEP20 DUSK", selected: true });
   // The flip, the pair a From picks, and a link to a route with a running
   // direction never land on a paused one.
   assert.equal(flipRoute(routes, routeBetween(routes, "dusk", "dusk-evm")).id, "dusk-evm-to-dusk");
@@ -162,9 +168,9 @@ test("the testnet Sepolia routes are listed but not running, behind one switch",
   assert.equal(cardRoute(parseLocation("#/move/bsc"), bridgeTasks(mainnet, bscPaused), bscPaused).id, "dusk-to-bsc");
   const ethPaused = buildRoutes(profile("mainnet", { VITE_PAUSED_ROUTES: "ethereum-to-dusk" }));
   assert.equal(choosePair(ethPaused, { from: "ethereum", to: "dusk" }).id, "ethereum-to-dusk");
-  // One switch runs them again; mainnet's all run.
+  // Without the switch, every route testnet's file has runs, as mainnet's all do.
   assert.ok(buildRoutes(running).every((route) => !route.paused));
-  assert.deepEqual(buildRoutes(testnet).filter((route) => route.paused).map((route) => route.id), ["ethereum-to-dusk", "dusk-to-ethereum"]);
+  assert.ok(buildRoutes(testnet).every((route) => !route.paused));
   assert.ok(buildRoutes(mainnet).every((route) => !route.paused));
 });
 
@@ -194,7 +200,7 @@ test("a recipient handed over in the link is taken only by a route that pays a D
   assert.equal(handedOverRecipient({ page: "home", to: "21n5nc" }, routeBetween(routes, "dusk-evm", "dusk")), "");
 });
 
-test("Hyperlane's routes run Sepolia ↔ Dusk on testnet, one per token, beside Sepolia's paused ones", () => {
+test("Hyperlane's routes run Sepolia ↔ Dusk on testnet, one per token, beside the BSC test chain's own", () => {
   const routes = buildRoutes(testnet);
   const current = routeBetween(routes, "dusk", "dusk-evm");
   // Sepolia is offered again, both ways: its routes run through Hyperlane.
@@ -215,8 +221,8 @@ test("Hyperlane's routes run Sepolia ↔ Dusk on testnet, one per token, beside 
   const tasks = bridgeTasks(testnet, routes);
   assert.equal(cardRoute(parseLocation("#/move/ethereum"), tasks, routes).id, "sepolia-to-dusk");
   assert.equal(cardRoute(parseLocation("#/move/dusk-to-sepolia-usdd"), tasks, routes).id, "dusk-to-sepolia-usdd");
-  // Still not offered under the card: that's for DUSK migrating in.
-  assert.deepEqual(entryRoutes(routes, routeBetween(routes, "dusk", "ethereum")), []);
+  // Not offered under the card: that's for DUSK migrating in, from the BSC test chain here.
+  assert.deepEqual(entryRoutes(routes, routeBetween(routes, "dusk", "ethereum")).map((route) => route.id), ["bsc-to-dusk"]);
 });
 
 test("the destination picker offers the assets available from the existing source", () => {
@@ -230,7 +236,7 @@ test("the destination picker offers the assets available from the existing sourc
   ]);
   assert.deepEqual(choices(routes, routeBetween(routes, "dusk-evm", "dusk")), [["DUSK", "Dusk", true]]);
   // A deployed token with all of its routes paused is still offered, with its networks disabled.
-  const paused = buildRoutes(profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: "dusk-to-sepolia-usdd,sepolia-to-dusk-usdd,ethereum-to-dusk,dusk-to-ethereum" }));
+  const paused = buildRoutes(profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: `dusk-to-sepolia-usdd,sepolia-to-dusk-usdd,${BSC_ROUTES}` }));
   for (const [side, id] of [["from", "sepolia-to-dusk-usdd"], ["to", "dusk-to-sepolia-usdd"]]) {
     const usdd = assetChoices(paused, current, side).find(({ symbol }) => symbol === "USDd");
     assert.ok(usdd);
@@ -243,20 +249,20 @@ test("the destination picker offers the assets available from the existing sourc
 });
 
 test("a pair's running route is preferred to a paused one of the token asked for", () => {
-  // Hyperlane's EURd alone, beside Sepolia's paused DUSK routes: from a card on DUSK, the pair still runs.
-  const eurdOnly = buildRoutes(profile("testnet", { ...DUSKEVM, VITE_HYPERLANE_TOKENS: "eurd" }));
+  // Hyperlane's EURd alone, beside Sepolia's own DUSK routes, paused: from a card on DUSK, the pair still runs.
+  const eurdOnly = buildRoutes(withSepoliaRoutes({ ...DUSKEVM, VITE_HYPERLANE_TOKENS: "eurd", VITE_PAUSED_ROUTES: SEPOLIA_ROUTES }));
   const deposit = routeBetween(eurdOnly, "dusk", "dusk-evm");
   assert.equal(routeBetween(eurdOnly, "dusk", "ethereum", tokenOf(deposit)).id, "dusk-to-sepolia-eurd");
   // In the picker, choosing an asset limits the network options to that asset.
   const assets = assetChoices(eurdOnly, deposit, "to");
   assert.deepEqual(assets.map(({ symbol, networks }) => [symbol, networks.find(({ network }) => network === "ethereum").disabled]), [["DUSK", true], ["EURd", false]]);
   // With nothing running there, the paused route of the token, as before.
-  const legacy = buildRoutes(withoutHyperlane);
+  const legacy = buildRoutes(withSepoliaRoutes({ ...DUSKEVM, VITE_HYPERLANE_TOKENS: "none", VITE_PAUSED_ROUTES: SEPOLIA_ROUTES }));
   assert.equal(routeBetween(legacy, "dusk", "ethereum", tokenOf(routeBetween(legacy, "dusk", "dusk-evm"))).id, "dusk-to-ethereum");
 });
 
 test("the picker distinguishes Sepolia's original and Hyperlane DUSK routes on the same network", () => {
-  const all = buildRoutes(running);
+  const all = buildRoutes(sharedSepolia);
   const hyperlaneDusk = all.find((route) => route.id === "dusk-to-sepolia");
   const networks = (route, side, network) => assetChoices(all, route, side)[0].networks
     .filter((choice) => choice.network === network)
@@ -283,8 +289,13 @@ test("the picker distinguishes Sepolia's original and Hyperlane DUSK routes on t
 
 test("the flip requires a running return for the same Sepolia DUSK representation", () => {
   for (const [outbound, inbound] of [["dusk-to-ethereum", "ethereum-to-dusk"], ["dusk-to-sepolia", "sepolia-to-dusk"]]) {
-    const routes = buildRoutes(profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: inbound }));
-    assert.equal(flipRoute(routes, routes.find(({ id }) => id === outbound)), null, inbound);
+    const all = (paused) => buildRoutes(withSepoliaRoutes({ ...DUSKEVM, VITE_PAUSED_ROUTES: paused }));
+    const way = (routes) => routes.find(({ id }) => id === outbound);
+    // Running, it flips to its own way back; paused, to none, not the other DUSK's.
+    assert.equal(flipRoute(all("none"), way(all("none"))).id, inbound, inbound);
+    const routes = all(inbound);
+    assert.ok(way(routes), outbound);
+    assert.equal(flipRoute(routes, way(routes)), null, inbound);
   }
 });
 
@@ -307,7 +318,10 @@ test("a picker skips a step with one choice, and a side with one route has nothi
 });
 
 test("Hyperlane's DUSK on Sepolia is told from Sepolia's ERC20 DUSK; a name that says which needs nothing more", () => {
-  const all = buildRoutes(running);
+  // Testnet's Sepolia has Hyperlane's DUSK alone: nothing to tell it from.
+  const testnetRoutes = buildRoutes(running);
+  assert.equal(routeFamily(testnetRoutes, testnetRoutes.find((route) => route.id === "dusk-to-sepolia"), "to"), "");
+  const all = buildRoutes(sharedSepolia);
   const family = (id, side) => routeFamily(all, all.find((route) => route.id === id), side);
   assert.equal(family("dusk-to-sepolia", "to"), "Hyperlane");
   assert.equal(family("sepolia-to-dusk", "from"), "Hyperlane");

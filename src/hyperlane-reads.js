@@ -5,7 +5,7 @@
 // since a public RPC behind a load balancer can answer from a block or two
 // back; the deployment's RPC otherwise, and where the wallet can't answer.
 
-import { accountToRawKey } from "@dusk-network/networks/account";
+import { accountToRawKey } from "@dusk-network/app-core/account";
 import { decodeEventLog, decodeFunctionResult, encodeFunctionData, getAddress, pad, toEventSelector, toHex } from "viem";
 
 import { driverJson, fromHex, toHex as bytesHex } from "./data-driver.js";

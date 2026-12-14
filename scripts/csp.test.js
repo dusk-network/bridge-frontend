@@ -37,12 +37,13 @@ test("the page runs its own scripts alone, with WebAssembly for the data drivers
   }
 });
 
-test("testnet's page reads from testnet's node, Sepolia's RPC, DuskEVM's, Dusk Domains' testnet site and WalletConnect, and nothing else", () => {
+test("testnet's page reads from testnet's node, the BSC test chain's and Sepolia's RPCs, DuskEVM's, Dusk Domains' testnet site and WalletConnect, and nothing else", () => {
   const directives = cspDirectives(TESTNET);
 
   assert.deepEqual(directives["connect-src"], [
     "'self'",
     "https://testnet.nodes.dusk.network",
+    "https://anvil.testnet.dusk.network",
     "https://ethereum-sepolia-rpc.publicnode.com",
     "https://rpc.testnet.evm.dusk.network",
     "https://testnet.dusk.domains",
@@ -79,6 +80,8 @@ test("the page reads from the endpoints its settings name, over the network file
   assert.deepEqual(own["connect-src"], [
     "'self'",
     "https://node.example",
+    // The BSC test chain's, which no setting here moves: the network file's.
+    "https://anvil.testnet.dusk.network",
     "https://sepolia.example",
     "https://l2.example",
     "https://l1.example:8545",

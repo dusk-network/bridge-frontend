@@ -8,8 +8,8 @@
 // and `fold` is what the window folds under its own Details.
 
 import { labelFor, networkFor, routeForAccount } from "@dusk-network/networks";
-import { decodeBridgeCall } from "@dusk-network/networks/duskevm";
-import { formatContractId, shortAccount } from "@dusk-network/networks/format";
+import { decodeBridgeCall } from "@dusk-network/app-core/duskevm";
+import { formatContractId, shortAccount } from "@dusk-network/app-core/format";
 
 import { sha256Hex } from "./data-driver.js";
 import { WEI_PER_LUX, formatLux, formatToken, formatUnitsGrouped } from "./format.js";

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { groupTransfers } from "./discovery.js";
 import { duskRecipientHash } from "./hyperlane.js";
 import { balanceLine, receiptModel, reviewChecks, routeDetailRows, routeLines, transfersModel } from "./page-models.js";
@@ -15,7 +14,7 @@ import { buildQuote } from "./quote.js";
 import { cardPage, cardRegions, receiptPage, transferRow } from "./views.js";
 import { assetChoices } from "./bridge-card.js";
 import { ACCOUNT as OTHER, DUSK_TX, LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM, opened } from "./test-helpers/kit.js";
-import { byId, cfg } from "./test-helpers/profiles.js";
+import { byId, cfg, withSepoliaRoutes } from "./test-helpers/profiles.js";
 
 /** The card's route line as it reads: its lines, one after the other. */
 const routeLine = (route, cfg, options) => routeLines(route, cfg, options).join(" ");
@@ -250,9 +249,8 @@ test("the card offers assets to send and shows what the routes hold for the acco
 });
 
 test("the DUSK network step tells Sepolia's ERC20 DUSK and Hyperlane DUSK routes apart", () => {
-  globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet", VITE_PAUSED_ROUTES: "none" };
-  const running = loadConfig();
-  delete globalThis.__DUSK_BRIDGE_CONFIG__;
+  // Where both reach Sepolia, as on testnet until its own routes moved to its BSC test chain.
+  const running = withSepoliaRoutes({ VITE_PAUSED_ROUTES: "none" });
   const all = buildRoutes(running);
   const route = all.find((each) => each.id === "dusk-to-sepolia");
   const page = cardPage({

@@ -5,7 +5,7 @@
 // suggests.
 
 import { parseWithdrawalReceipt } from "@dusk-network/app-core/duskevm-withdrawals";
-import { BRIDGE_FUNCTIONS } from "@dusk-network/networks/duskevm";
+import { BRIDGE_FUNCTIONS } from "@dusk-network/app-core/duskevm";
 
 import { memoText } from "./dusk-node.js";
 import { canonicalHash } from "./permalink.js";

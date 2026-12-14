@@ -6,8 +6,8 @@
 
 import { CREDIT_WINDOW_MS, depositArrivals, migrationFacts, migrationPayouts, serviceArrivals } from "@dusk-network/app-core/bridge";
 import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
-import { isAccount } from "@dusk-network/networks/account";
-import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/networks/duskevm";
+import { isAccount } from "@dusk-network/app-core/account";
+import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/app-core/duskevm";
 import { observeDepositStatus } from "@dusk/evm-sdk";
 import { decodeFunctionData, toHex } from "viem";
 

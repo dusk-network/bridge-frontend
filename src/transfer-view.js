@@ -5,8 +5,8 @@
 // requests.
 
 import { isDuskError } from "@dusk/connect";
-import { claimText, evmAddressOf } from "@dusk-network/networks/duskevm";
-import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/networks/format";
+import { claimText, evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/app-core/format";
 
 import { isOutcomeUnknownError, isPopupBlockedCancelledError } from "./dusk-wallet.js";
 import {
