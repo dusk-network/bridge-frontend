@@ -116,10 +116,7 @@ test("a contract query is asked again while the node is busy, and its refusal is
   assert.equal(answers.length, 0);
 
   let asked = 0;
-  const refusing = createDuskNode({
-    fetch: ruskLike({ contract: async () => (asked += 1, new Response("Panic: unknown token", { status: 500 })) }).fetch,
-    url: NODE,
-  });
+  const refusing = createDuskNode({ fetch: ruskLike({ contract: async () => (asked += 1, new Response("Panic: unknown token", { status: 500 })) }).fetch, url: NODE });
   await assert.rejects(refusing.contractCall("cd".repeat(32), "paused", new Uint8Array()), { message: "Panic: unknown token" });
   assert.equal(asked, 1);
 });

@@ -70,14 +70,7 @@ function recordOf(entry, cfg) {
     return { ...base, destination: null, kind: "deposit" };
   // A memo of bytes rather than typed text names no address the bridge reads.
   if (entry.direction === "out" && entry.kind === "transfer" && cfg.service && entry.counterparty === cfg.service.account)
-    return {
-      ...base,
-      amountLux: entry.value,
-      destination: (!entry.memoBinary && entry.memo.trim()) || null,
-      kind: "service",
-      routeId: `dusk-to-${cfg.service.network}`,
-      serviceAccount: cfg.service.account,
-    };
+    return { ...base, amountLux: entry.value, destination: (!entry.memoBinary && entry.memo.trim()) || null, kind: "service", routeId: `dusk-to-${cfg.service.network}`, serviceAccount: cfg.service.account };
   // A transfer from a migration's payout account, with its hash as the memo,
   // of what it paid. One from an account that pays out both chains doesn't
   // say which it is for: left out.
@@ -102,16 +95,12 @@ function entryOf(record, cfg) {
 function historyStore(key, cfg, storage) {
   const serviceAccount = cfg.service?.account ?? null;
   const serviceRoute = cfg.service ? `dusk-to-${cfg.service.network}` : null;
-  // A state from another service route/account — or a genesis-bearing/service
-  // cache written before serviceAccount & serviceRoute were stored — is started
-  // over so retired-route transfers aren't reclassified and new-route transfers
-  // in previously covered heights aren't skipped. Only pre-genesis snapshots
-  // without service records carry on.
+  // Start over on a service route/account change, or on any genesis-bearing/service
+  // cache from before those tags existed; only pre-genesis non-service snapshots carry on.
   const compatible = (state) => {
     if (!state) return false;
-    if (state.serviceAccount !== undefined || state.serviceRoute !== undefined) {
+    if (state.serviceAccount !== undefined || state.serviceRoute !== undefined)
       return state.serviceAccount === serviceAccount && state.serviceRoute === serviceRoute;
-    }
     return state.genesis === undefined && !Object.values(state.entries ?? {}).some((record) => record.kind === "service");
   };
   // A state storage refused, kept for the rest of the run, null once cleared:
@@ -248,12 +237,8 @@ export function groupTransfers(entries, routeOf, owner = "") {
 
 /** An archive record as a transfer entry, or null when it isn't one yet. */
 export function entryFromHistory(record, account, cfg) {
-  const serviceMatches =
-    record.kind === "service" &&
-    Boolean(cfg.service) &&
-    record.serviceAccount === cfg.service.account &&
-    record.routeId === `dusk-to-${cfg.service.network}`;
-  const to = record.kind === "deposit" ? "dusk-evm" : serviceMatches ? cfg.service.network : null;
+  const isActiveService = record.kind === "service" && cfg.service && record.serviceAccount === cfg.service.account && record.routeId === `dusk-to-${cfg.service.network}`;
+  const to = record.kind === "deposit" ? "dusk-evm" : isActiveService ? cfg.service.network : null;
   if (to)
     return {
       amountLux: record.amountLux,

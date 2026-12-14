@@ -549,121 +549,33 @@ test("a migration first found by its payout is checked once a visit, until its s
 test("upgrading from a retired service route invalidates cached service records instead of reclassifying them", async () => {
   const tip = 1_000_000;
   const retiredAccount = "25z9o6qCaVk1ReyHjmB4pyXcE3D1vRu4FVV1rR8ChYcosdTSktkANLDHq9GD6B4985Q1S2KrDZYBRrohWAjrNmACFUb3UMSRyYctJRzh3d28R1ZNC1ZyKm1HwXL4FF5Etftt";
-  const retiredTransfer = {
-    block_height: tip - 50,
-    events: [{ data: { memo: hex(EVM), receiver: retiredAccount, sender: ACCOUNT, value: "5000000000" }, reverted: false, target: TRANSFER, topic: "moonlight" }],
-    origin: h(41),
-  };
+  const retiredTx = { block_height: tip - 50, events: [{ data: { memo: hex(EVM), receiver: retiredAccount, sender: ACCOUNT, value: "5000000000" }, reverted: false, target: TRANSFER, topic: "moonlight" }], origin: h(41) };
+  const baseRecord = { amountLux: "5000000000", blockHeight: tip - 50, destination: EVM, hash: h(41), kind: "service" };
 
-  // Untagged, route-less, or mismatched-account service records never fabricate a transfer on the active service route.
-  assert.equal(entryFromHistory({ amountLux: "5000000000", blockHeight: tip - 50, destination: EVM, hash: h(41), kind: "service" }, ACCOUNT, cfg), null);
-  assert.equal(
-    entryFromHistory(
-      { amountLux: "5000000000", blockHeight: tip - 50, destination: EVM, hash: h(41), kind: "service", serviceAccount: TESTNET_BSC_BRIDGE_ACCOUNT },
-      ACCOUNT,
-      cfg,
-    ),
-    null,
-  );
-  assert.equal(
-    entryFromHistory(
-      { amountLux: "5000000000", blockHeight: tip - 50, destination: EVM, hash: h(41), kind: "service", routeId: "dusk-to-ethereum", serviceAccount: retiredAccount },
-      ACCOUNT,
-      cfg,
-    ),
-    null,
-  );
+  // Untagged, route-less, or mismatched-account service records never fabricate a transfer on the active route.
+  for (const extra of [{}, { serviceAccount: TESTNET_BSC_BRIDGE_ACCOUNT }, { routeId: "dusk-to-ethereum", serviceAccount: retiredAccount }])
+    assert.equal(entryFromHistory({ ...baseRecord, ...extra }, ACCOUNT, cfg), null);
 
-  // Warm cache written by an earlier version (genesis-bearing, no serviceAccount/serviceRoute, holding a retired Sepolia transfer).
   const key = stateKey(cfg, "dusk", ACCOUNT);
-  const storage = memoryStorage();
-  storage.setItem(
-    key,
-    JSON.stringify({
-      covered: [[0, tip]],
-      crowded: null,
-      entries: {
-        [h(41)]: { amountLux: "5000000000", blockHeight: tip - 50, destination: EVM, hash: h(41), kind: "service", sourceAt: 1_792_980_000_000 },
-      },
-      genesis: "aa".repeat(32),
-      target: tip,
-      updatedAt: 1,
-      window: 8_640,
-    }),
-  );
+  const seed = (extra = {}) => JSON.stringify({ covered: [[0, tip - 10]], crowded: null, entries: {}, genesis: "aa".repeat(32), target: tip - 10, updatedAt: 1, window: 8_640, ...extra });
+  const rescan = async (storage, entries, targetCfg = cfg) =>
+    createDiscovery({ archive: archiveNode(entries, { details: { [h(42)]: sent(1_792_980_200) }, finalized: tip }).archive, cfg: targetCfg, storage }).discover({ dusk: ACCOUNT, duskRequests: 6 });
 
-  // Discovery rescans: the retired Sepolia transfer is dropped and a real BSC transfer in the previously covered range is found.
-  const node = archiveNode([retiredTransfer, service(42, tip - 40)], {
-    details: { [h(42)]: sent(1_792_980_200) },
-    finalized: tip,
-  });
-  const rescanned = await createDiscovery({ archive: node.archive, cfg, storage }).discover({ dusk: ACCOUNT, duskRequests: 6 });
-  assert.deepEqual(
-    rescanned.entries.map((entry) => [entry.routeId, entry.hash, entry.amountLux]),
-    [["dusk-to-bsc", h(42), "50000000000"]],
-  );
+  // Untagged genesis-bearing legacy caches (with a retired Sepolia record, or empty) and route-less tagged caches all rescan cleanly.
+  const storage = memoryStorage([[key, seed({ covered: [[0, tip]], entries: { [h(41)]: { ...baseRecord, sourceAt: 1_792_980_000_000 } }, target: tip })]]);
+  const fromSepolia = await rescan(storage, [retiredTx, service(42, tip - 40)]);
+  assert.deepEqual(fromSepolia.entries.map((entry) => [entry.routeId, entry.hash, entry.amountLux]), [["dusk-to-bsc", h(42), "50000000000"]]);
   const saved = JSON.parse(storage.getItem(key));
-  assert.equal(saved.serviceAccount, TESTNET_BSC_BRIDGE_ACCOUNT);
-  assert.equal(saved.serviceRoute, "dusk-to-bsc");
-  assert.equal(saved.entries[h(42)].serviceAccount, TESTNET_BSC_BRIDGE_ACCOUNT);
-  assert.equal(saved.entries[h(42)].routeId, "dusk-to-bsc");
-  assert.equal(saved.entries[h(41)], undefined);
+  assert.deepEqual([saved.serviceAccount, saved.serviceRoute, saved.entries[h(42)].serviceAccount, saved.entries[h(42)].routeId, saved.entries[h(41)]], [TESTNET_BSC_BRIDGE_ACCOUNT, "dusk-to-bsc", TESTNET_BSC_BRIDGE_ACCOUNT, "dusk-to-bsc", undefined]);
 
-  // A genesis-bearing legacy cache with zero service records also rescans so historical transfers to the new service account aren't permanently missed.
-  const zeroServiceStorage = memoryStorage();
-  zeroServiceStorage.setItem(
-    key,
-    JSON.stringify({
-      covered: [[0, tip - 10]],
-      crowded: null,
-      entries: {},
-      genesis: "aa".repeat(32),
-      target: tip - 10,
-      updatedAt: 1,
-      window: 8_640,
-    }),
-  );
-  const zeroServiceRescan = await createDiscovery({
-    archive: archiveNode([service(42, tip - 40)], { details: { [h(42)]: sent(1_792_980_200) }, finalized: tip }).archive,
-    cfg,
-    storage: zeroServiceStorage,
-  }).discover({ dusk: ACCOUNT, duskRequests: 6 });
-  assert.deepEqual(
-    zeroServiceRescan.entries.map((entry) => [entry.routeId, entry.hash, entry.amountLux]),
-    [["dusk-to-bsc", h(42), "50000000000"]],
-  );
-  assert.equal(JSON.parse(zeroServiceStorage.getItem(key)).serviceRoute, "dusk-to-bsc");
-
-  // A tagged cache missing serviceRoute is treated as incompatible and rescanned.
-  zeroServiceStorage.setItem(
-    key,
-    JSON.stringify({
-      covered: [[0, tip - 10]],
-      crowded: null,
-      entries: {},
-      genesis: "aa".repeat(32),
-      serviceAccount: TESTNET_BSC_BRIDGE_ACCOUNT,
-      target: tip - 10,
-      updatedAt: 1,
-      window: 8_640,
-    }),
-  );
-  const missingRouteRescan = await createDiscovery({
-    archive: archiveNode([service(42, tip - 40)], { details: { [h(42)]: sent(1_792_980_200) }, finalized: tip }).archive,
-    cfg,
-    storage: zeroServiceStorage,
-  }).discover({ dusk: ACCOUNT, duskRequests: 6 });
-  assert.deepEqual(
-    missingRouteRescan.entries.map((entry) => [entry.routeId, entry.hash]),
-    [["dusk-to-bsc", h(42)]],
-  );
+  for (const stale of [seed(), seed({ serviceAccount: TESTNET_BSC_BRIDGE_ACCOUNT })]) {
+    const s = memoryStorage([[key, stale]]);
+    const found = await rescan(s, [service(42, tip - 40)]);
+    assert.deepEqual(found.entries.map((entry) => [entry.routeId, entry.hash]), [["dusk-to-bsc", h(42)]]);
+    assert.equal(JSON.parse(s.getItem(key)).serviceRoute, "dusk-to-bsc");
+  }
 
   // A later service-account change invalidates the tagged cache as well.
-  const nextCfg = { ...cfg, service: { ...cfg.service, account: OTHER } };
-  const switched = await createDiscovery({ archive: archiveNode([service(42, tip - 40)], { finalized: tip }).archive, cfg: nextCfg, storage }).discover({
-    dusk: ACCOUNT,
-    duskRequests: 6,
-  });
-  assert.deepEqual(switched.entries, []);
-  assert.equal(JSON.parse(storage.getItem(key)).serviceAccount, OTHER);
+  const switched = await rescan(storage, [service(42, tip - 40)], { ...cfg, service: { ...cfg.service, account: OTHER } });
+  assert.deepEqual([switched.entries, JSON.parse(storage.getItem(key)).serviceAccount], [[], OTHER]);
 });
