@@ -2,21 +2,23 @@
 // asked to sign and send; chain state never comes through it.
 
 import { GAS_PRICE_MINIMUM, defaultGasPrice } from "@dusk-network/app-core/gas";
+import { createArchive } from "@dusk-network/app-core/history";
+
+import { fromHex } from "./data-driver.js";
 
 const RETRYABLE = new Set([429, 502, 503, 504]);
 const TX_FIELDS =
   "blockHeight blockTimestamp err gasSpent id tx { txType memo callData { contractId fnName data } json }";
 
+/** How long one GraphQL read may take: an archive can be slow to answer, and none may hang the page. */
+const QUERY_TIMEOUT_MS = 60_000;
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Rusk's GraphQL endpoint takes the query text itself, wrapped in `query { }`. */
-export function graphqlBody(selection) {
-  return `query { ${selection} }`;
-}
-
-// Rusk writes u64 amounts (a transfer's value and deposit, an event's value)
-// as bare JSON numbers, which JSON.parse rounds above 2^53. An integer past
-// that is read as its text instead; amounts are read with BigInt either way.
+// A transaction's own JSON is text inside the answer. Rusk writes its u64
+// amounts (value, deposit) as bare numbers, which JSON.parse rounds above
+// 2^53. An integer past that is read as its text instead; amounts are read
+// with BigInt either way.
 const LONG_INTEGER = /("(?:[^"\\]|\\.)*")|(?<![\d.eE+-])-?\d{16,}(?![\d.eE])/gu;
 
 /** JSON.parse that keeps integers past 2^53 exact, as strings. */
@@ -58,6 +60,15 @@ function parseTransaction(raw) {
   });
 }
 
+/** A transaction's memo as text: the node gives its bytes as hex. Empty for none. */
+export function memoText(hex) {
+  try {
+    return new TextDecoder().decode(fromHex(hex ?? ""));
+  } catch {
+    return "";
+  }
+}
+
 /** The last finalized block's height, as `lastBlockPair` gives it, or null. */
 function finalizedHeight(pair) {
   try {
@@ -97,26 +108,10 @@ export function createDuskNode({ url, fetch = globalThis.fetch }) {
     }
   }
 
-  async function query(selection) {
-    const response = await post("/on/graphql/query", {
-      body: graphqlBody(selection),
-    });
-    const text = await response.text();
-    let body;
-    try {
-      body = parseJsonExact(text);
-    } catch {
-      throw new Error(
-        `Dusk node query failed with HTTP ${response.status}.`,
-      );
-    }
-    const errors = Array.isArray(body) ? body : body?.errors;
-    if (errors?.length)
-      throw new Error(errors[0]?.message ?? "Dusk node query failed.");
-    if (!response.ok)
-      throw new Error(`Dusk node query failed with HTTP ${response.status}.`);
-    return body && "data" in body ? body.data : body;
-  }
+  // GraphQL, as app-core's archive reads it: the query text itself, retried
+  // where the node is busy, its long integers kept exact.
+  const archive = createArchive({ fetch, timeoutMs: QUERY_TIMEOUT_MS, url: base });
+  const query = (selection) => archive.query(`query { ${selection} }`);
 
   async function contractCall(contractId, fnName, bytes) {
     const id = String(contractId).replace(/^0x/iu, "").toLowerCase();
@@ -139,12 +134,8 @@ export function createDuskNode({ url, fetch = globalThis.fetch }) {
    * from what waits in the node's mempool, as the wallet reads it: what the
    * bridge asks for, so the wallet's window reads it as the network's price.
    * Not the node's own median of what waits, which one transaction at a high
-   * price sets. The minimum where the mempool can't be read.
-   */
-  /**
-   * The price Dusk Wallet starts from, as the node's mempool says it now, and
-   * whether the network is busy: what waits asks more than that price pays.
-   * The minimum, not busy, where the node can't say.
+   * price sets. And whether the network is busy: what waits asks more than
+   * that price pays. The minimum, not busy, where the mempool can't be read.
    */
   async function networkGas() {
     try {

@@ -7,12 +7,10 @@ import { normalizeAmount, parseDusk, readAmount } from "@dusk-network/app-core/a
 import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/networks/duskevm";
 import { DEPOSIT_GAS, TRANSFER_GAS, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/networks/gas";
 
-import { aboutFee, decimalSeparator, formatDateTime, formatDusk, formatLux, formatMaxFee, formatMaxFeeWei, formatShort, formatToken, formatUnitsGrouped } from "./format.js";
+import { WEI_PER_LUX, aboutFee, decimalSeparator, formatDateTime, formatDusk, formatLux, formatMaxFeeWei, formatShort, formatToken, formatUnitsGrouped, upToFee } from "./format.js";
 import { HYPERLANE_GAS, U64_MAX } from "./hyperlane.js";
 import { gasCoin, networkName, routeUnits, tokenName } from "./names.js";
 import { routeTime, routeTimeText } from "./route-times.js";
-
-const WEI_PER_LUX = 1_000_000_000n;
 
 /**
  * The typed amount in plain form, or why it can't be read. One that could
@@ -65,9 +63,6 @@ export function duskFee(limit, gasPrice) {
   return { maxLux: BigInt(limit) * price };
 }
 
-/** The most a Dusk fee can be: what a Dusk Wallet window asks for, the one figure said before sending. */
-const feeText = ({ maxLux }) => ({ value: `up to ${formatMaxFee(maxLux)} DUSK` });
-
 /**
  * What each Dusk-side step of a route costs at most. A proof
  * and a claim share one limit (`withdrawalStepGas`): the withdrawal's own
@@ -118,6 +113,19 @@ function arrivesRow(route, cfg, { locale, timeZone, timing } = {}) {
   return value ? [{ key: "arrives", label: "Arrives", value }] : [];
 }
 
+/** What the source holds, or null until it's read. */
+const heldOf = ({ balance }) => (balance === null || balance === undefined ? null : BigInt(balance));
+
+/** What's left of `held` once `fees` are kept aside. */
+const after = (held, fees) => (held > fees ? held - fees : 0n);
+
+/** The quote can't go out for `error`: there isn't enough, of `short` where that isn't what's sent. */
+const refuse = (quote, error, short) => Object.assign(quote, { error, insufficient: true }, short ? { short } : {});
+
+const sendRow = (value) => ({ key: "send", label: "You send", value });
+const feeRow = (value) => ({ key: "fee", label: "Network fee", value });
+const receiveRow = (value) => ({ key: "receive", label: "You receive", strong: true, value });
+
 /**
  * The quote for `amount` on `route`.
  *
@@ -143,44 +151,33 @@ export function buildQuote(route, amount, ctx) {
   const lux = parsed.lux;
   const rows = [];
   const quote = { amountLux: lux, error: parsed.error, feeOverAmount: false, maxLux: null, receiveLux: lux, rows };
-  const shown = (value) => (value === null ? "—" : formatDusk(value));
+  const held = heldOf(ctx);
+  /** Whether there's an amount, and nothing wrong with it yet. */
+  const asks = () => !quote.error && lux !== null;
 
   if (route.mode === "duskevm-deposit" || route.mode === "service-transfer") {
     const fee = routeDuskFees(route, ctx).send;
     const bridgeFee = route.mode === "service-transfer" ? BigInt(cfg.service.feeLux) : 0n;
     const receive = lux === null ? null : lux - bridgeFee;
     quote.receiveLux = receive;
-    if (ctx.balance !== null && ctx.balance !== undefined) {
-      const room = BigInt(ctx.balance) - fee.maxLux;
-      quote.maxLux = room > 0n ? room : 0n;
-    }
-    if (!quote.error && lux !== null) {
-      if (bridgeFee && lux <= bridgeFee)
-        quote.error = `Send more than the ${formatDusk(bridgeFee)} bridge fee`;
-      else if (quote.maxLux !== null && lux > quote.maxLux) {
-        quote.insufficient = true;
-        quote.error = `That's more than you have after the network fee. You can send up to ${formatDusk(quote.maxLux)}.`;
-      }
-    }
+    if (held !== null) quote.maxLux = after(held, fee.maxLux);
+    if (asks() && bridgeFee && lux <= bridgeFee) quote.error = `Send more than the ${formatDusk(bridgeFee)} bridge fee`;
+    if (asks() && quote.maxLux !== null && lux > quote.maxLux)
+      refuse(quote, `That's more than you have after the network fee. You can send up to ${formatDusk(quote.maxLux)}.`);
     // One line a row; a fee the route doesn't have isn't listed.
     rows.push(
-      { key: "send", label: "You send", value: shown(lux) },
+      sendRow(lux === null ? "—" : formatDusk(lux)),
       ...(bridgeFee ? [{ key: "bridge", label: "Bridge fee", value: `${formatDusk(bridgeFee)}, from the amount` }] : []),
-      { key: "fee", label: "Network fee", ...feeText(fee) },
+      feeRow(upToFee(fee.maxLux)),
       // A payout's bridge fee comes from the amount: what leaves is the amount and the network fee, not their sum with it.
       ...(bridgeFee && lux !== null ? [{ key: "total", label: "Total", value: `up to ${formatDusk(lux + fee.maxLux)}` }] : []),
-      {
-        key: "receive",
-        label: "You receive",
-        strong: true,
-        value: receive === null || receive <= 0n ? "—" : `${formatLux(receive)} ${routeUnits(route).receive} on ${to}`,
-      },
+      receiveRow(receive === null || receive <= 0n ? "—" : `${formatLux(receive)} ${routeUnits(route).receive} on ${to}`),
       ...arrivesRow(route, cfg, ctx),
     );
     // The fees as one figure: the bridge's, taken from the amount, and the network's, on top.
     quote.fees = bridgeFee
-      ? { detail: `${formatDusk(bridgeFee)} of it from the amount`, key: "fees", label: "Fees", value: `up to ${formatMaxFee(bridgeFee + fee.maxLux)} DUSK` }
-      : { key: "fees", label: "Network fee", value: `up to ${formatMaxFee(fee.maxLux)} DUSK` };
+      ? { detail: `${formatDusk(bridgeFee)} of it from the amount`, key: "fees", label: "Fees", value: upToFee(bridgeFee + fee.maxLux) }
+      : { key: "fees", label: "Network fee", value: upToFee(fee.maxLux) };
     return quote;
   }
 
@@ -189,15 +186,9 @@ export function buildQuote(route, amount, ctx) {
 
   if (route.mode === "migration") {
     const wei = lux === null ? null : lux * WEI_PER_LUX;
-    if (ctx.balance !== null && ctx.balance !== undefined) {
-      const balance = BigInt(ctx.balance);
-      // The contract moves whole Lux: what's finer stays in the wallet.
-      quote.maxLux = balance / WEI_PER_LUX;
-      if (!quote.error && wei !== null && wei > balance) {
-        quote.insufficient = true;
-        quote.error = `That's more than the ${formatUnitsGrouped(balance, 18, 9)} ${tokenName(route.from.id)} in this wallet.`;
-      }
-    }
+    // The contract moves whole Lux: what's finer stays in the wallet.
+    if (held !== null) quote.maxLux = held / WEI_PER_LUX;
+    if (asks() && held !== null && wei > held) refuse(quote, `That's more than the ${formatUnitsGrouped(held, 18, 9)} ${tokenName(route.from.id)} in this wallet.`);
     const needsApproval = wei === null || BigInt(ctx.allowanceWei ?? 0n) < wei;
     const steps = needsApproval ? 2 : 1;
     const priced = gas.priceWei && gas.migrate && (!needsApproval || gas.approve);
@@ -207,9 +198,9 @@ export function buildQuote(route, amount, ctx) {
     quote.evmFeeWei = evmFee;
     quote.steps = steps;
     rows.push(
-      { key: "send", label: "You send", value: lux === null ? "—" : `${formatLux(lux)} ${tokenName(route.from.id)}` },
-      { key: "fee", label: "Network fee", value: evmFee === null ? `paid in ${coin}` : aboutFee(evmFee, 18, coin) },
-      { key: "receive", label: "You receive", strong: true, value: lux === null ? "—" : `${formatDusk(lux)} on ${to}` },
+      sendRow(lux === null ? "—" : `${formatLux(lux)} ${tokenName(route.from.id)}`),
+      feeRow(evmFee === null ? `paid in ${coin}` : aboutFee(evmFee, 18, coin)),
+      receiveRow(lux === null ? "—" : `${formatDusk(lux)} on ${to}`),
       ...arrivesRow(route, cfg, ctx),
     );
     return quote;
@@ -229,37 +220,26 @@ export function buildQuote(route, amount, ctx) {
   quote.evmMaxFeePerGas = exact ? duskEvmMaxFeePerGas(gas) : null;
   quote.evmMaxPriorityFeePerGas = exact ? BigInt(gas.tipWei) : null;
   if (lux !== null && !exact) quote.waiting = gas.failed || gas.exact === true ? "fee-failed" : "fee";
-  if (ctx.balance !== null && ctx.balance !== undefined) {
-    if (l2Fee === null) {
-      // No gas price yet: the fee comes from the same balance, so there's no
-      // Max until it's known, and the whole balance is already too much.
-      if (!quote.error && lux !== null && lux * WEI_PER_LUX >= BigInt(ctx.balance)) {
-        quote.insufficient = true;
-        quote.error = `That's more than you have on ${from}, with its network fee.`;
-      }
-    } else {
-      // Keep the most it can cost aside: what the chain checks the balance for.
-      const room = BigInt(ctx.balance) - l2Fee;
-      quote.maxLux = room > 0n ? room / WEI_PER_LUX : 0n;
-      if (!quote.error && lux !== null && lux > quote.maxLux) {
-        quote.insufficient = true;
-        quote.error = `That's more than you have on ${from} after its network fee. You can send up to ${formatDusk(quote.maxLux)}.`;
-      }
-    }
+  if (held !== null && l2Fee === null) {
+    // No gas price yet: the fee comes from the same balance, so there's no
+    // Max until it's known, and the whole balance is already too much.
+    if (asks() && lux * WEI_PER_LUX >= held) refuse(quote, `That's more than you have on ${from}, with its network fee.`);
+  } else if (held !== null) {
+    // Keep the most it can cost aside: what the chain checks the balance for.
+    quote.maxLux = after(held, l2Fee) / WEI_PER_LUX;
+    if (asks() && lux > quote.maxLux) refuse(quote, `That's more than you have on ${from} after its network fee. You can send up to ${formatDusk(quote.maxLux)}.`);
   }
+  const l2Text = l2Fee === null ? "paid in DUSK" : `up to ${formatMaxFeeWei(l2Fee)} DUSK`;
+  const stepMax = withdrawalStepMax({ gasPrice: ctx.gasPrice ?? 1n });
   rows.push(
-    { key: "send", label: "You send", value: lux === null ? "—" : `${formatDusk(lux)} on ${from}` },
-    { key: "fee", label: "Network fee", value: l2Fee === null ? "paid in DUSK" : `up to ${formatMaxFeeWei(l2Fee)} DUSK` },
-    { key: "fee-dusk", label: "Prove and claim", value: `up to ${formatMaxFee(withdrawalStepMax({ gasPrice: ctx.gasPrice ?? 1n }))} DUSK each` },
-    { key: "receive", label: "You receive", strong: true, value: lux === null ? "—" : `${formatDusk(lux)} on ${to}` },
+    sendRow(lux === null ? "—" : `${formatDusk(lux)} on ${from}`),
+    feeRow(l2Text),
+    { key: "fee-dusk", label: "Prove and claim", value: `${upToFee(stepMax)} each` },
+    receiveRow(lux === null ? "—" : `${formatDusk(lux)} on ${to}`),
     ...arrivesRow(route, cfg, ctx),
   );
   // The fees as one figure: DuskEVM's now, then the most the proof and the claim on Dusk can cost.
-  quote.fees = {
-    key: "fees",
-    label: "Fees",
-    value: `${l2Fee === null ? "paid in DUSK" : `up to ${formatMaxFeeWei(l2Fee)} DUSK`}, then up to ${formatMaxFee(2n * withdrawalStepMax({ gasPrice: ctx.gasPrice ?? 1n }))} DUSK on Dusk`,
-  };
+  quote.fees = { key: "fees", label: "Fees", value: `${l2Text}, then ${upToFee(2n * stepMax)} on Dusk` };
   return quote;
 }
 
@@ -324,10 +304,11 @@ function hyperlaneQuote(route, amount, ctx) {
     rows: [],
     steps: 1,
   };
-  const sent = units === null ? "—" : formatToken(units, token);
-  const received = { key: "receive", label: "You receive", strong: true, value: units === null ? "—" : `${formatToken(units, token)} on ${to}` };
-  const time = routeTimeText(routeTime(route, cfg, ctx.timing));
-  const arrives = time ? [{ key: "arrives", label: "Arrives", value: time }] : [];
+  const sent = sendRow(units === null ? "—" : formatToken(units, token));
+  const received = [receiveRow(units === null ? "—" : `${formatToken(units, token)} on ${to}`), ...arrivesRow(route, cfg, ctx)];
+  const held = heldOf(ctx);
+  /** Whether there's an amount, and nothing wrong with it yet. */
+  const asks = () => !quote.error && units !== null;
 
   if (route.signer === "dusk") {
     const read = ctx.hyperlane ?? {};
@@ -339,66 +320,50 @@ function hyperlaneQuote(route, amount, ctx) {
     const unknown = !native && allowance === null;
     const approves = !native && !unknown && (units === null || allowance < units);
     const gas = hyperlaneDuskFees({ approves, gasPrice: ctx.gasPrice });
-    const balance = ctx.balance === null || ctx.balance === undefined ? null : BigInt(ctx.balance);
+    // The most the fees take, in DUSK, once the bridge's is read.
+    const fees = fee === null ? null : fee + gas.maxLux;
     Object.assign(quote, { bridgeFeeLux: fee, gasMaxLux: gas.maxLux, steps: unknown ? null : approves ? 2 : 1 });
     // DUSK's bridge fee is paid in DUSK, on top: where it's more than what's sent, that's said. It blocks nothing.
     quote.feeOverAmount = native && units !== null && fee !== null && fee > units;
     if (native) {
-      if (balance !== null && fee !== null) quote.maxLux = balance > fee + gas.maxLux ? balance - fee - gas.maxLux : 0n;
-      if (!quote.error && units !== null && quote.maxLux !== null && units > quote.maxLux) {
-        quote.insufficient = true;
-        quote.error = `That's more than you have after the fees. You can send up to ${formatDusk(quote.maxLux)}.`;
-      }
+      if (held !== null && fees !== null) quote.maxLux = after(held, fees);
+      if (asks() && quote.maxLux !== null && units > quote.maxLux) refuse(quote, `That's more than you have after the fees. You can send up to ${formatDusk(quote.maxLux)}.`);
     } else {
-      const held = read.tokenBalance ?? null;
-      quote.maxLux = held;
-      if (!quote.error && units !== null && held !== null && units > held) {
-        quote.insufficient = true;
-        quote.error = `That's more than the ${formatToken(held, token)} you have.`;
-      } else if (!quote.error && units !== null && balance !== null && fee !== null && balance < fee + gas.maxLux) {
-        // The token goes; the fees are DUSK.
-        quote.insufficient = true;
-        quote.short = "DUSK";
-        quote.error = `The fees take up to ${formatDusk(fee + gas.maxLux)}, more than the ${formatDusk(balance)} you have.`;
-      }
-      if (unknown && units !== null && !quote.error) quote.waiting = read.allowanceFailed ? "failed" : "reading";
+      const tokens = read.tokenBalance ?? null;
+      quote.maxLux = tokens;
+      if (asks() && tokens !== null && units > tokens) refuse(quote, `That's more than the ${formatToken(tokens, token)} you have.`);
+      // The token goes; the fees are DUSK.
+      if (asks() && held !== null && fees !== null && held < fees) refuse(quote, `The fees take up to ${formatDusk(fees)}, more than the ${formatDusk(held)} you have.`, "DUSK");
+      if (asks() && unknown) quote.waiting = read.allowanceFailed ? "failed" : "reading";
     }
     quote.rows.push(
-      { key: "send", label: "You send", value: sent },
+      sent,
       { ...(native ? { detail: "on top of the amount" } : {}), key: "bridge", label: "Bridge fee", value: fee === null ? "—" : formatDusk(fee) },
-      { key: "fee", label: "Network fee", value: `up to ${formatMaxFee(gas.maxLux)} DUSK` },
+      feeRow(upToFee(gas.maxLux)),
       // DUSK goes with its bridge fee in one deposit, which the wallet asks for: the most that leaves.
-      ...(native && units !== null && fee !== null ? [{ key: "total", label: "Total", value: `up to ${formatDusk(units + fee + gas.maxLux)}` }] : []),
-      received,
-      ...arrives,
+      ...(native && units !== null && fees !== null ? [{ key: "total", label: "Total", value: `up to ${formatDusk(units + fees)}` }] : []),
+      ...received,
     );
     // The fees as one figure: the bridge's and the network's, both in DUSK.
-    quote.fees = { key: "fees", label: "Fees", value: fee === null ? "—" : `up to ${formatMaxFee(fee + gas.maxLux)} DUSK` };
+    quote.fees = { key: "fees", label: "Fees", value: fees === null ? "—" : upToFee(fees) };
     return quote;
   }
 
   // From the EVM chain: one call, with the delivery fee as its value.
   const coin = gasCoin(cfg, route.from.id);
   const evm = ctx.evm ?? {};
-  const held = ctx.balance === null || ctx.balance === undefined ? null : BigInt(ctx.balance);
   const fee = evm.deliveryFeeWei ?? null;
   const gasWei = evm.gas && evm.priceWei ? BigInt(evm.gas) * BigInt(evm.priceWei) : null;
   Object.assign(quote, { bridgeFeeWei: fee, evmFeeWei: gasWei, maxLux: held });
   const coins = evm.gasCoinWei ?? null;
-  if (!quote.error && units !== null && held !== null && units > held) {
-    quote.insufficient = true;
-    quote.error = `That's more than the ${formatToken(held, token)} in this wallet.`;
-  } else if (!quote.error && units !== null && coins !== null && fee !== null && gasWei !== null && coins < fee + gasWei) {
-    quote.insufficient = true;
-    quote.short = coin;
-    quote.error = `The fees take ${aboutFee(fee + gasWei, 18, coin)}, more than the ${formatShort(coins, 18).text} ${coin} in this wallet.`;
-  }
+  if (asks() && held !== null && units > held) refuse(quote, `That's more than the ${formatToken(held, token)} in this wallet.`);
+  if (asks() && coins !== null && fee !== null && gasWei !== null && coins < fee + gasWei)
+    refuse(quote, `The fees take ${aboutFee(fee + gasWei, 18, coin)}, more than the ${formatShort(coins, 18).text} ${coin} in this wallet.`, coin);
   quote.rows.push(
-    { key: "send", label: "You send", value: sent },
+    sent,
     { key: "bridge", label: "Bridge fee", value: fee === null ? "—" : aboutFee(fee, 18, coin) },
-    { key: "fee", label: "Network fee", value: gasWei === null ? `paid in ${coin}` : aboutFee(gasWei, 18, coin) },
-    received,
-    ...arrives,
+    feeRow(gasWei === null ? `paid in ${coin}` : aboutFee(gasWei, 18, coin)),
+    ...received,
   );
   // The fees as one figure, both in the chain's coin; the network's once the gas is read.
   quote.fees = {
@@ -408,3 +373,6 @@ function hyperlaneQuote(route, amount, ctx) {
   };
   return quote;
 }
+
+/** A quote's fees as a review says them: their rows, and as one figure where they're more than one. */
+export const reviewFees = (quote) => ({ feeRows: quote.rows.filter((row) => !["send", "receive"].includes(row.key)), fees: quote.fees ?? null });

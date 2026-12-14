@@ -14,6 +14,8 @@ import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } 
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { MANIFEST, OUT_DIR } from "../scripts/build.js";
+
 /** What deploy/headers says in place of the page's policy. */
 export const PAGE_POLICY = "PAGE_POLICY";
 
@@ -94,9 +96,9 @@ export const stage = (build, site, headers, network) => {
   let manifest;
 
   try {
-    manifest = JSON.parse(readFileSync(join(build, "build-manifest.json"), "utf8"));
+    manifest = JSON.parse(readFileSync(join(build, MANIFEST), "utf8"));
   } catch {
-    throw new Error(`${build} has no build-manifest.json: run npm run build`);
+    throw new Error(`${build} has no ${MANIFEST}: run npm run build`);
   }
 
   if (manifest?.uncommitted) {
@@ -136,13 +138,13 @@ export const stage = (build, site, headers, network) => {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const to = stage(
-      fileURLToPath(new URL("../dist", import.meta.url)),
+      fileURLToPath(new URL(`../${OUT_DIR}`, import.meta.url)),
       fileURLToPath(new URL("site", import.meta.url)),
       fileURLToPath(new URL("headers", import.meta.url)),
       process.env.NETWORK,
     );
 
-    console.log(`Placed dist/ at ${relative(process.cwd(), to)}/, with its policy in _headers${process.env.NETWORK === LISTED_NETWORK ? "" : ", its page noindex"}`);
+    console.log(`Placed ${OUT_DIR}/ at ${relative(process.cwd(), to)}/, with its policy in _headers${process.env.NETWORK === LISTED_NETWORK ? "" : ", its page noindex"}`);
   } catch (error) {
     console.error(error.message);
     process.exit(1);

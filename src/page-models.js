@@ -8,20 +8,18 @@ import { aboutTime, durationWords, formatEvmAddress } from "@dusk-network/networ
 
 import { explorerAddressUrl } from "./contracts.js";
 import { groupTransfers, shownFor } from "./discovery.js";
-import { aboutFee, formatDateTime, formatDusk, formatLux, formatMaxFee, formatMaxFeeWei, formatShort, formatToken, formatTokenShort, formatUnitsGrouped } from "./format.js";
+import { WEI_PER_LUX, aboutFee, formatDateTime, formatDusk, formatLux, formatMaxFeeWei, formatShort, formatToken, formatTokenShort, formatUnitsGrouped, upToFee } from "./format.js";
 import { HYPERLANE_GAS } from "./hyperlane.js";
 import { gasCoin, networkName, routeTitle, routeUnits, tokenName } from "./names.js";
 import { transferHref } from "./permalink.js";
-import { buildQuote, routeDuskFees, withdrawalStepMax } from "./quote.js";
+import { buildQuote, reviewFees, routeDuskFees, withdrawalStepMax } from "./quote.js";
 import { routeTime, routeTimeText } from "./route-times.js";
 import { NO_PAYOUT } from "./tracking.js";
 import { explorerTxUrl, failedAtSource, heldForAnother, heldInEscrow, html, short, transferSubline, transferView } from "./transfer-view.js";
-import { copyButton, wholeNumbers } from "./views.js";
+import { fullValue, wholeNumbers } from "./views.js";
 import { revokeLines } from "./wallet-lines.js";
 
 export const DUSK_WALLET_URL = "https://docs.dusk.network/use/wallets/#dusk-wallet";
-
-const WEI_PER_LUX = 1_000_000_000n;
 
 /** The wallet a page names: "MetaMask", or a plain description. */
 export const evmWalletName = (evm) => evm?.walletName || "your EVM wallet";
@@ -30,10 +28,23 @@ export const evmWalletName = (evm) => evm?.walletName || "your EVM wallet";
 // Start page
 // ---------------------------------------------------------------------------
 
+const known = (value) => value !== undefined && value !== null;
+
 const capital = (line) => `${line.charAt(0).toUpperCase()}${line.slice(1)}`;
 
 /** What a review's check or note fits an amount in, whole (`wholeNumbers`). */
 const CHECKED = ".ck li, .note";
+const bold = (amount) => `<b class="num">${wholeNumbers(amount, CHECKED)}</b>`;
+
+/** A check of what's held (`has`), said only where it fails (`ok`): not enough of `what`, as HTML. */
+const enough = (what, has, ok) => ({ html: `Not enough ${what}: you have ${bold(has)}`, ok });
+
+/** An EVM chain's coin, in wei, as a check says it. */
+const coins = (wei, coin) => `${formatShort(wei, 18).text} ${coin}`;
+
+/** Whether the EVM wallet's coin covers a step's network fee (`feeWei`), or, before that's known, whether it has any. */
+const gasCheck = (gasCoinWei, coin, feeWei, said = "") =>
+  known(gasCoinWei) ? [enough(`${html(coin)} for the network fee${said}`, coins(gasCoinWei, coin), feeWei ? gasCoinWei >= feeWei : gasCoinWei > 0n)] : [];
 
 /**
  * A route under the card, time then what it costs: one line, or two for a
@@ -52,20 +63,20 @@ export function routeLines(route, cfg, { gasPrice = 1n, quote = null, timing } =
         : time?.wait
           ? `Send, prove, then claim ${durationWords(time.wait)} later`
           : "Send, then prove and claim on Dusk";
-    const onDusk = `${formatMaxFee(2n * withdrawalStepMax({ gasPrice }))} DUSK on Dusk`;
+    const onDusk = `then ${upToFee(2n * withdrawalStepMax({ gasPrice }))} on Dusk`;
     const l2 = quote?.evmFeeWei ?? null;
-    return [steps, l2 === null ? `Then up to ${onDusk}` : `Network fee up to ${formatMaxFeeWei(l2)} DUSK, then up to ${onDusk}`];
+    return [steps, l2 === null ? capital(onDusk) : `Network fee up to ${formatMaxFeeWei(l2)} DUSK, ${onDusk}`];
   }
   const coin = gasCoin(cfg, route.from.id);
   let cost;
   if (route.mode === "hyperlane" && route.signer === "dusk") {
     const fee = quote?.bridgeFeeLux ?? null;
-    cost = fee === null ? "fees in DUSK" : `fees up to ${formatMaxFee(fee + (quote.gasMaxLux ?? 0n))} DUSK`;
+    cost = fee === null ? "fees in DUSK" : `fees ${upToFee(fee + (quote.gasMaxLux ?? 0n))}`;
   } else if (route.mode === "hyperlane") {
     const fee = quote?.bridgeFeeWei ?? null;
     const gas = quote?.evmFeeWei ?? null;
     cost = fee === null || gas === null ? `fees in ${coin}` : `fees ${aboutFee(fee + gas, 18, coin)}`;
-  } else if (route.mode === "duskevm-deposit") cost = `fee up to ${formatMaxFee(routeDuskFees(route, { gasPrice }).send.maxLux)} DUSK`;
+  } else if (route.mode === "duskevm-deposit") cost = `fee ${upToFee(routeDuskFees(route, { gasPrice }).send.maxLux)}`;
   else if (route.mode === "service-transfer") cost = `bridge fee ${formatDusk(cfg.service.feeLux)}, from the amount`;
   else cost = quote?.evmFeeWei ? `network fee ${aboutFee(quote.evmFeeWei, 18, coin)}` : `network fee in ${coin}`;
   return [capital([routeTimeText(time), cost].filter(Boolean).join(" · "))];
@@ -125,10 +136,10 @@ const approved = (wei, unit) => (wei < WEI_PER_LUX ? `less than ${formatLux(1n)}
  * running; Revoke takes it back.
  */
 export function openApproval(route, { allowanceWei, balanceWei, evm, paused = false }) {
-  if (route.mode !== "migration" || !evm || allowanceWei === null || allowanceWei === undefined || allowanceWei <= 0n) return null;
+  if (route.mode !== "migration" || !evm || !known(allowanceWei) || allowanceWei <= 0n) return null;
   const unit = tokenName(route.from.id);
   const lets = allowanceWei / WEI_PER_LUX;
-  const held = balanceWei === null || balanceWei === undefined ? 0n : balanceWei / WEI_PER_LUX;
+  const held = known(balanceWei) ? balanceWei / WEI_PER_LUX : 0n;
   return {
     evm,
     finishLux: paused ? 0n : lets < held ? lets : held,
@@ -152,9 +163,7 @@ function coveredLine(allowanceWei, amountLux, unit) {
   if (allowanceWei >= NO_LIMIT) return "An earlier approval with no limit covers this. It stays approved.";
   const left = allowanceWei - amountLux * WEI_PER_LUX;
   const stays = left > 0n ? approved(left, unit) : "";
-  return `An earlier approval of <b class="num">${wholeNumbers(approved(allowanceWei, unit), CHECKED)}</b> covers this. ${
-    stays ? `<b class="num">${wholeNumbers(capital(stays), CHECKED)}</b> stays approved.` : "Nothing stays approved."
-  }`;
+  return `An earlier approval of ${bold(approved(allowanceWei, unit))} covers this. ${stays ? `${bold(capital(stays))} stays approved.` : "Nothing stays approved."}`;
 }
 
 /**
@@ -169,18 +178,9 @@ export function revokeReview(route, { cfg, evm, feeWei = null, reads, walletName
   const migration = reads.migration ?? {};
   const allowance = migration.allowanceWei ?? 0n;
   const who = short(evm?.account);
-  // Said only where it fails: what keeps Confirm off.
-  const checks =
-    migration.gasCoinWei === null || migration.gasCoinWei === undefined
-      ? []
-      : [
-          {
-            html: `Not enough ${html(coin)} for the network fee: you have <b class="num">${wholeNumbers(`${formatShort(migration.gasCoinWei, 18).text} ${coin}`, CHECKED)}</b>`,
-            ok: feeWei ? migration.gasCoinWei >= feeWei : migration.gasCoinWei > 0n,
-          },
-        ];
   return {
-    checks,
+    // Said only where it fails: what keeps Confirm off.
+    checks: gasCheck(migration.gasCoinWei, coin, feeWei),
     feeRows: [{ key: "fee", label: "Network fee", value: feeWei ? aboutFee(feeWei, 18, coin) : `paid in ${coin}` }],
     lead: {
       amount: allowance >= NO_LIMIT ? "No limit" : allowance < WEI_PER_LUX ? `less than ${formatLux(1n)}` : formatLux(allowance / WEI_PER_LUX),
@@ -191,7 +191,7 @@ export function revokeReview(route, { cfg, evm, feeWei = null, reads, walletName
     },
     privacy: "Public: your account and the revoke",
     // What the wallet's window will show, the token, the spender and the new limit, 0, under Details.
-    steps: [{ confirmLabel: "Revoke approval", lines: revokeLines({ cfg, fee: feeWei, network }), ready: true, title: "Revoke the approval", walletName }],
+    steps: [{ confirmLabel: "Revoke approval", lines: revokeLines({ cfg, network }), ready: true, title: "Revoke the approval", walletName }],
     sub: "",
   };
 }
@@ -230,35 +230,25 @@ export function reviewChecks(route, { cfg, destination, duskAccount, evm, quote,
   const checks = [];
   const from = networkName(cfg, route.from.id);
   const lux = quote.amountLux ?? 0n;
-  const has = (amount) => `you have <b class="num">${wholeNumbers(amount, CHECKED)}</b>`;
   if (route.mode === "duskevm-deposit" || route.mode === "service-transfer") {
     const balance = reads.duskBalance;
-    if (balance !== null && balance !== undefined)
-      checks.push({ html: `Not enough DUSK for this and the network fee: ${has(formatDusk(balance))}`, ok: quote.maxLux !== null && lux <= quote.maxLux });
+    if (known(balance)) checks.push(enough("DUSK for this and the network fee", formatDusk(balance), quote.maxLux !== null && lux <= quote.maxLux));
     return checks;
   }
   if (route.mode === "migration") {
     const coin = gasCoin(cfg, route.from.id);
     const token = tokenName(route.from.id);
     const migration = reads.migration ?? {};
-    if (migration.balanceWei !== null && migration.balanceWei !== undefined)
-      checks.push({ html: `Not enough ${html(token)}: ${has(`${formatUnitsGrouped(migration.balanceWei, 18, 9)} ${token}`)}`, ok: lux * WEI_PER_LUX <= migration.balanceWei });
-    if (migration.gasCoinWei !== null && migration.gasCoinWei !== undefined)
-      checks.push({
-        html: `Not enough ${html(coin)} for the network fee${quote.evmFeeWei ? ` (${html(aboutFee(quote.evmFeeWei, 18, coin))})` : ""}: ${has(`${formatShort(migration.gasCoinWei, 18).text} ${coin}`)}`,
-        ok: quote.evmFeeWei ? migration.gasCoinWei >= quote.evmFeeWei : migration.gasCoinWei > 0n,
-      });
+    if (known(migration.balanceWei)) checks.push(enough(html(token), `${formatUnitsGrouped(migration.balanceWei, 18, 9)} ${token}`, lux * WEI_PER_LUX <= migration.balanceWei));
+    checks.push(...gasCheck(migration.gasCoinWei, coin, quote.evmFeeWei, quote.evmFeeWei ? ` (${html(aboutFee(quote.evmFeeWei, 18, coin))})` : ""));
     // Approve is skipped: which approval covers the amount, read on the chain.
     const allowance = migration.allowanceWei ?? 0n;
     if (lux > 0n && allowance >= lux * WEI_PER_LUX) checks.push({ html: coveredLine(allowance, lux, token), note: true, ok: true });
     return checks;
   }
   const l2 = reads.l2 ?? {};
-  if (l2.balanceWei !== null && l2.balanceWei !== undefined)
-    checks.push({
-      html: `Not enough DUSK on ${html(from)} for this and its network fee: ${has(`${formatUnitsGrouped(l2.balanceWei, 18, 9)} DUSK`)}`,
-      ok: quote.maxLux !== null && lux <= quote.maxLux,
-    });
+  if (known(l2.balanceWei))
+    checks.push(enough(`DUSK on ${html(from)} for this and its network fee`, `${formatUnitsGrouped(l2.balanceWei, 18, 9)} DUSK`, quote.maxLux !== null && lux <= quote.maxLux));
   return checks;
 }
 
@@ -273,40 +263,33 @@ function hyperlaneChecks(route, { cfg, quote, reads }) {
   const { token } = route;
   const units = quote.amountLux ?? 0n;
   const read = reads.hyperlane ?? {};
-  const has = (amount) => `you have <b class="num">${wholeNumbers(amount, CHECKED)}</b>`;
   if (route.signer === "dusk") {
     const balance = reads.duskBalance;
     const fees = (quote.bridgeFeeLux ?? 0n) + (quote.gasMaxLux ?? 0n);
-    if (token.symbol !== "DUSK" && read.tokenBalance !== null && read.tokenBalance !== undefined)
-      checks.push({ html: `Not enough ${html(token.symbol)}: ${has(formatToken(read.tokenBalance, token))}`, ok: units <= read.tokenBalance });
-    if (balance !== null && balance !== undefined && quote.bridgeFeeLux !== null && quote.bridgeFeeLux !== undefined)
+    if (token.symbol !== "DUSK" && known(read.tokenBalance)) checks.push(enough(html(token.symbol), formatToken(read.tokenBalance, token), units <= read.tokenBalance));
+    if (known(balance) && known(quote.bridgeFeeLux))
       checks.push(
         token.symbol === "DUSK"
-          ? { html: `Not enough DUSK for this and the fees: ${has(formatDusk(balance))}`, ok: quote.maxLux !== null && units <= quote.maxLux }
-          : { html: `Not enough DUSK for the fees (up to ${html(formatDusk(fees))}): ${has(formatDusk(balance))}`, ok: balance >= fees },
+          ? enough("DUSK for this and the fees", formatDusk(balance), quote.maxLux !== null && units <= quote.maxLux)
+          : enough(`DUSK for the fees (up to ${html(formatDusk(fees))})`, formatDusk(balance), balance >= fees),
       );
     // An approval left open covers the amount: always said, as there's no approval step.
     if (token.symbol !== "DUSK" && quote.steps === 1 && read.allowance)
-      checks.push({ html: `An earlier approval of <b class="num">${wholeNumbers(formatToken(read.allowance, token), CHECKED)}</b> covers this, so you aren't asked to approve`, note: true, ok: true });
+      checks.push({ html: `An earlier approval of ${bold(formatToken(read.allowance, token))} covers this, so you aren't asked to approve`, note: true, ok: true });
     return checks;
   }
   const coin = gasCoin(cfg, route.from.id);
   const state = read.evm ?? {};
-  if (state.balance !== null && state.balance !== undefined)
-    checks.push({ html: `Not enough ${html(token.symbol)}: ${has(formatToken(state.balance, token))}`, ok: units <= state.balance });
-  if (state.gasCoinWei !== null && state.gasCoinWei !== undefined && quote.bridgeFeeWei !== null && quote.bridgeFeeWei !== undefined) {
-    const held = has(`${formatShort(state.gasCoinWei, 18).text} ${coin}`);
+  if (known(state.balance)) checks.push(enough(html(token.symbol), formatToken(state.balance, token), units <= state.balance));
+  if (known(state.gasCoinWei) && known(quote.bridgeFeeWei)) {
     // Gas not known yet is no gas: the check says what it covers.
-    if (quote.evmFeeWei === null || quote.evmFeeWei === undefined)
-      checks.push({ html: `Not enough ${html(coin)} for the bridge fee (${html(aboutFee(quote.bridgeFeeWei, 18, coin))}): ${held}`, ok: state.gasCoinWei >= quote.bridgeFeeWei });
-    else {
-      const fees = quote.bridgeFeeWei + quote.evmFeeWei;
-      checks.push({ html: `Not enough ${html(coin)} for the fees (${html(aboutFee(fees, 18, coin))}): ${held}`, ok: state.gasCoinWei >= fees });
-    }
+    const fees = quote.bridgeFeeWei + (quote.evmFeeWei ?? 0n);
+    const what = known(quote.evmFeeWei) ? "the fees" : "the bridge fee";
+    checks.push(enough(`${html(coin)} for ${what} (${html(aboutFee(fees, 18, coin))})`, coins(state.gasCoinWei, coin), state.gasCoinWei >= fees));
   }
   if (read.registered === false)
     checks.push({
-      html: `First ${html(token.symbol)} to this account: held until claimed (fee up to ${html(formatMaxFee(HYPERLANE_GAS.claim.limit * (reads.gasPrice ?? 1n)))} DUSK)`,
+      html: `First ${html(token.symbol)} to this account: held until claimed (fee ${html(upToFee(HYPERLANE_GAS.claim.limit * (reads.gasPrice ?? 1n)))})`,
       note: true,
       ok: true,
     });
@@ -339,22 +322,11 @@ export function lateLine(cfg) {
 // Receipt
 // ---------------------------------------------------------------------------
 
-const extIcon =
-  '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 6h10v10"/><path d="M18 6 6 18"/></svg>';
-
-/**
- * An account, address or transaction ID in a receipt's Details: in full,
- * with copy, and its explorer page where there is one.
- */
-function fullValue(value, { copy, explorer = null, label }) {
-  return `<span class="fullval"><code class="mono">${html(value)}</code><span class="full-actions">${copyButton(value, copy)}${explorer ? `<a class="icon-btn" href="${html(explorer)}" target="_blank" rel="noreferrer" aria-label="${html(label)} in the explorer (opens in a new tab)">${extIcon}</a>` : ""}</span></span>`;
-}
-
 function addressHtml(cfg, network, address, label) {
   if (!address) return "";
   // An EVM address with its checksum's capitals, as every app writes it.
   const value = /^0x[0-9a-f]{40}$/iu.test(address) ? formatEvmAddress(address) : address;
-  return fullValue(value, { copy: label, explorer: explorerAddressUrl(cfg, network, value), label });
+  return fullValue({ explorer: explorerAddressUrl(cfg, network, value), label, value });
 }
 
 /**
@@ -366,8 +338,7 @@ export function pricedReview(route, { amount, cfg, destination, duskAccount, evm
   const quote = buildQuote(route, amount, { balance: reads.duskBalance, cfg, gasPrice, timing });
   return {
     checks: reviewChecks(route, { cfg, destination, duskAccount, evm, quote, reads }),
-    feeRows: quote.rows.filter((row) => !["send", "receive"].includes(row.key)),
-    fees: quote.fees ?? null,
+    ...reviewFees(quote),
   };
 }
 
@@ -376,28 +347,11 @@ export function pricedReview(route, { amount, cfg, destination, duskAccount, evm
  * in full for whoever asks: Lux on Dusk, wei on an EVM chain. Empty until it's read.
  */
 export function balanceLine(route, holdings) {
-  if (holdings === null || holdings === undefined) return { exact: "", text: "" };
+  if (!known(holdings)) return { exact: "", text: "" };
   // A Hyperlane route's token, in its own decimals, on either side: EURd and USDd to the cent.
   const { exact, text } = route.mode === "hyperlane" ? formatTokenShort(holdings, route.token) : formatShort(holdings, route.signer === "dusk" ? 9 : 18);
   const { send: unit } = routeUnits(route);
   return { exact: `${exact} ${unit}`, text: `${text} ${unit}` };
-}
-
-/**
- * What the form offers to send, in the one number format of the form: up to
- * 4 decimals, trimmed, as the balance above it. Max leaves the network fee
- * where it comes from the same balance.
- */
-export function availableLine(route, maxLux) {
-  if (maxLux === null || maxLux === undefined) return { available: "", availableLabel: "", canMax: false };
-  if (route.mode === "hyperlane")
-    return { available: formatToken(maxLux, route.token, 4), availableLabel: route.token.symbol === "DUSK" && route.signer === "dusk" ? "Available after fees" : "Available", canMax: maxLux > 0n };
-  const migration = route.mode === "migration";
-  return {
-    available: migration ? `${formatLux(maxLux, 4)} ${tokenName(route.from.id)}` : formatDusk(maxLux, 4),
-    availableLabel: migration ? "Available" : "Available after fees",
-    canMax: maxLux > 0n,
-  };
 }
 
 /**
@@ -421,7 +375,7 @@ export function actionLead(kind, entry, { account = "", amountLux = null, claim 
   const pays = entry.destination ?? "";
   // Said first: the DUSK goes to another account than Dusk Wallet's.
   const notYours = account && pays && pays !== account ? `Not ${name || "your connected account"}` : "";
-  const rows = [{ key: "fee", label: "Network fee", value: `up to ${formatMaxFee(maxLux)} DUSK` }];
+  const rows = [{ key: "fee", label: "Network fee", value: upToFee(maxLux) }];
   if (kind === "prove" && claim?.at) rows.push({ key: "when", label: "When", value: claimText(claim, when) });
   else if (kind === "prove" && maturity) rows.push({ key: "when", label: "When", value: claimAfterProving(maturity) });
   // A proof moves nothing: said beside whom the withdrawal pays, as it decides whether to prove.
@@ -436,8 +390,6 @@ export function actionLead(kind, entry, { account = "", amountLux = null, claim 
     rows,
   };
 }
-
-const known = (value) => value !== undefined && value !== null;
 
 /**
  * Which transactions a migration's gas counts: the approval it spent with it,
@@ -463,7 +415,7 @@ const paid = (amount, coin, decimals) => ({ amount: BigInt(amount), coin, decima
 function hyperlaneLedger(entry, { cfg, route, status }) {
   const { token } = route;
   const coin = gasCoin(cfg, route.from.id);
-  const amount = entry.amountLux === undefined || entry.amountLux === null ? null : BigInt(entry.amountLux);
+  const amount = known(entry.amountLux) ? BigInt(entry.amountLux) : null;
   const wentThrough = !(status === "failed" && failedAtSource(entry));
   const wei = (value) => `${formatUnitsGrouped(value, 18)} ${coin}`;
   const dusk = (lux, label) => ({ fee: paid(lux, "DUSK", 9), label, value: formatDusk(BigInt(lux)) });
@@ -561,7 +513,7 @@ export function feesTotal(rows) {
     }
   const parts = [...coins].map(([coin, total]) => {
     if (coin !== "DUSK") return { exact: `${formatUnitsGrouped(total, 18)} ${coin}`, text: aboutFee(total, 18, coin) };
-    const lux = total / 1_000_000_000n;
+    const lux = total / WEI_PER_LUX;
     return { exact: formatDusk(lux), text: `${formatShort(lux, 9, "nearest").text} DUSK` };
   });
   return { exact: parts.map((part) => part.exact).join(" + "), text: parts.map((part) => part.text).join(" + ") };
@@ -605,9 +557,9 @@ export function receiptModel(entry, { approvalSpentBy = false, cfg, evm = null, 
   if (entry.sender) details.push({ html: addressHtml(cfg, sourceNetwork, entry.sender, `sender on ${from}`), label: "From" });
   // Paid to a Dusk account by its hash, where this page doesn't know the account.
   if (!entry.destination && route.mode === "hyperlane" && entry.recipientHash)
-    details.push({ html: fullValue(entry.recipientHash, { copy: "the Dusk account's hash" }), label: "To (account hash)" });
+    details.push({ html: fullValue({ label: "the Dusk account's hash", value: entry.recipientHash }), label: "To (account hash)" });
   // Hyperlane's message, the one each side's Mailbox knows it by.
-  if (route.mode === "hyperlane" && entry.messageId) details.push({ html: fullValue(entry.messageId, { copy: "the message ID" }), label: "Message ID" });
+  if (route.mode === "hyperlane" && entry.messageId) details.push({ html: fullValue({ label: "the message ID", value: entry.messageId }), label: "Message ID" });
   // The approval the migration spent, as its chain says, or the one this browser sent for it, as for a Hyperlane transfer of a token issued on Dusk.
   const approval =
     route.mode === "migration" ? (evm?.approvalState === "found" && evm.approval?.hash ? evm.approval.hash : entry.approvalHash) : route.mode === "hyperlane" ? entry.approvalHash : null;
@@ -626,7 +578,7 @@ export function receiptModel(entry, { approvalSpentBy = false, cfg, evm = null, 
   // The countdown says when a claim can be made: its step doesn't say it again.
   if (view.countdown) view.steps = view.steps.map((item) => (item.key === "claim" ? { ...item, detail: "" } : item));
   return {
-    actionFee: view.action ? `Network fee up to ${formatMaxFee(stepMax)} DUSK` : "",
+    actionFee: view.action ? `Network fee ${upToFee(stepMax)}` : "",
     // Arrived at the connected EVM wallet: it can show the DUSK.
     addDusk: addDuskOffer(route, { added: Boolean(wallet?.addedDusk), entry, evm: wallet, status: view.status, takes: Boolean(wallet?.addsDusk) }),
     // It comes by itself, so there's something to be told of. A withdrawal, or what a route holds for its claim, comes when you claim it.
@@ -644,7 +596,7 @@ export function receiptModel(entry, { approvalSpentBy = false, cfg, evm = null, 
 }
 
 function txHtml(cfg, network, hash, label) {
-  return fullValue(hash, { copy: `the ${label} ID`, explorer: explorerTxUrl(cfg, network, hash), label: `The ${label}` });
+  return fullValue({ copy: `the ${label} ID`, explorer: explorerTxUrl(cfg, network, hash), label: `The ${label}`, value: hash });
 }
 
 // ---------------------------------------------------------------------------

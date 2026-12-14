@@ -33,6 +33,10 @@ export const MAILBOX_FULL = "The bridge's Mailbox on Dusk takes no new transfers
 const lower = (value) => String(value ?? "").toLowerCase();
 const bare = (hex) => lower(hex).replace(/^0x/u, "");
 const bytes32 = (hex) => [...fromHex(bare(hex).padStart(64, "0"))];
+/** Bytes as the driver lists them, as hex. */
+const hexOf = (bytes) => bytesHex(Uint8Array.from(bytes));
+/** A block's events, as the archive answers them: none where it has none. */
+const eventsOf = (answer) => (Array.isArray(answer?.json) ? answer.json : []);
 
 /**
  * Whether a wallet's error means it couldn't answer a read, so the RPC is
@@ -106,11 +110,10 @@ export function createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet = () =
       token.native ? null : query(token.dusk.route, "wrapped_token"),
       call(token.evm.token, "routers", [hyperlane.dusk.domain]),
     ]);
-    const same =
-      bytesHex(Uint8Array.from(router)) === bytesHex(Uint8Array.from(bytes32(token.evm.token))) && lower(back) === `0x${token.dusk.route}`;
+    const same = hexOf(router) === hexOf(bytes32(token.evm.token)) && lower(back) === `0x${token.dusk.route}`;
     const kind = token.native
       ? Number(version) === WARP_NATIVE_STATE_VERSION
-      : Number(version) === WARP_COLLATERAL_STATE_VERSION && bytesHex(Uint8Array.from(wrapped)) === token.dusk.token;
+      : Number(version) === WARP_COLLATERAL_STATE_VERSION && hexOf(wrapped) === token.dusk.token;
     if (!same || !kind) throw new Error(ROUTE_NOT_AS_BOOKED);
   }
 
@@ -162,13 +165,12 @@ export function createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet = () =
    */
   async function dispatchedId(hash, blockHeight) {
     const data = await node.query(`contractEvents(height: ${BigInt(blockHeight)}) { json }`);
-    const events = Array.isArray(data?.contractEvents?.json) ? data.contractEvents.json : [];
-    const event = events.find(
+    const event = eventsOf(data?.contractEvents).find(
       (each) => bare(each.origin) === bare(hash) && bare(each.source) === hyperlane.dusk.mailbox && each.topic === "dispatch_id" && !each.reverted,
     );
     if (!event) return null;
     const read = (await driver()).decodeEvent("dispatch_id", fromHex(event.data));
-    return `0x${bytesHex(Uint8Array.from(read.message_id))}`;
+    return `0x${hexOf(read.message_id)}`;
   }
 
   /**
@@ -183,14 +185,12 @@ export function createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet = () =
     if (!heights.length) return null;
     const data = await node.query(heights.map((height) => `h${height}: contractEvents(height: ${height}) { json }`).join(" "));
     const dd = await driver();
-    for (const height of heights) {
-      const events = Array.isArray(data?.[`h${height}`]?.json) ? data[`h${height}`].json : [];
-      for (const event of events) {
+    for (const height of heights)
+      for (const event of eventsOf(data?.[`h${height}`])) {
         if (bare(event.source) !== hyperlane.dusk.mailbox || event.topic !== "process_id" || event.reverted) continue;
         const read = dd.decodeEvent("process_id", fromHex(event.data));
-        if (bytesHex(Uint8Array.from(read.message_id)) === bare(messageId)) return { hash: bare(event.origin), height };
+        if (hexOf(read.message_id) === bare(messageId)) return { hash: bare(event.origin), height };
       }
-    }
     return null;
   }
 
@@ -219,13 +219,19 @@ export function createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet = () =
     return decodeFunctionResult({ abi: HYPERLANE_EVM_ABI, data, functionName });
   };
 
+  /** When a block of the EVM chain was made, in milliseconds, or null where it doesn't say. */
+  const blockTime = async (number) => {
+    const block = await evm("eth_getBlockByNumber", [number, false]);
+    return block?.timestamp ? Number(BigInt(block.timestamp)) * 1_000 : null;
+  };
+
   /**
    * The EVM side of a transfer to Dusk, for `owner`: the token it holds, the
    * gas coin, the gas price, and the fee the token takes as the call's value
    * to pay for delivery (`quoteGasPayment`). A read that fails is null.
    */
   async function evmState(token, owner) {
-    const settle = (promise) => promise.then((value) => value, () => null);
+    const settle = (promise) => promise.catch(() => null);
     const [balance, coins, price, fee] = await Promise.all([
       settle(call(token.evm.token, "balanceOf", [owner])),
       settle(evm("eth_getBalance", [owner, "latest"]).then(BigInt)),
@@ -287,9 +293,8 @@ export function createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet = () =
         if (event.eventName === "SentTransferRemote") sent = event.args;
       } catch {}
     }
-    const block = receipt.blockNumber ? await evm("eth_getBlockByNumber", [receipt.blockNumber, false]) : null;
     return {
-      at: block?.timestamp ? Number(BigInt(block.timestamp)) * 1_000 : null,
+      at: receipt.blockNumber ? await blockTime(receipt.blockNumber) : null,
       blockNumber: receipt.blockNumber ? BigInt(receipt.blockNumber) : null,
       failed: receipt.status === "0x0",
       feeWei: receipt.gasUsed && receipt.effectiveGasPrice ? BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice) : null,
@@ -317,8 +322,7 @@ export function createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet = () =
     ]);
     const log = Array.isArray(logs) ? logs.find((each) => !each.removed) : null;
     if (!log) return null;
-    const block = await evm("eth_getBlockByNumber", [log.blockNumber, false]);
-    return { at: block?.timestamp ? Number(BigInt(block.timestamp)) * 1_000 : null, hash: lower(log.transactionHash) };
+    return { at: await blockTime(log.blockNumber), hash: lower(log.transactionHash) };
   }
 
   /** The EVM chain's latest block number. */

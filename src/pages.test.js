@@ -9,13 +9,13 @@ import { releaseFor } from "@duskdomains/sdk/releases";
 import { buildRoutes } from "./bridge-routes.js";
 import { loadConfig } from "./config.js";
 import { contractGroups, explorerAddressUrl, serversLine } from "./contracts.js";
-import { NETWORK_BUSY, actionLead, actionPrivacy, availableLine, balanceLine, busyNotes, feeNotes, openApproval, pricedReview, receiptModel, recipientLine, replacedLine, reviewChecks, revokeReview, routeDetailRows, routeLines, stepOfReview, transfersModel } from "./page-models.js";
+import { NETWORK_BUSY, actionLead, actionPrivacy, balanceLine, busyNotes, feeNotes, openApproval, pricedReview, receiptModel, recipientLine, replacedLine, reviewChecks, revokeReview, routeDetailRows, routeLines, stepOfReview, transfersModel } from "./page-models.js";
 import { DURATION, ESTIMATE, amountsIn, assertShownInFull, byLabel, copiesOf, decode, exactly, fieldOf, fieldsOf, linksOf, paidOf, partsOf, stepPartsOf, textOf } from "./pages.fixtures.js";
 import { buildQuote, withdrawalStepMax } from "./quote.js";
 import { PUBLIC_LINE } from "./transfer-view.js";
-import { cardPage, cardRegions, contractsSheet, footer, header, receiptPage, reviewSheet, walletLines, walletsSheet, wholeNumbers } from "./views.js";
-import { formatDateTime } from "./format.js";
-import { approveLines, duskCallLines, duskTransferLines, migrateLines, walletFee, withdrawalAmount } from "./wallet-lines.js";
+import { cardPage, cardRegions, contractsSheet, footer, header, receiptPage, reviewSheet, walletsSheet, wholeNumbers } from "./views.js";
+import { formatDateTime, formatMaxFee } from "./format.js";
+import { approveLines, duskCallLines, duskTransferLines, migrateLines, withdrawalAmount } from "./wallet-lines.js";
 import { driverJson, loadDataDriver } from "./data-driver.js";
 import { NO_PAYOUT, createTracking } from "./tracking.js";
 import { contractCreditLog, messagePassedLog, u256, withdrawalInput } from "./withdrawals.fixtures.js";
@@ -150,24 +150,8 @@ test("the review checks the facts first, shows the spender in full, names its st
   assert.equal(poor[1].ok, false);
 
   const { migrationContract, tokenContract } = testnet.evmNetworks.ethereum;
-  const approve = approveLines({ amountLux: lux, cfg: testnet, fee: 92_000_000_000_000n, network: "ethereum" });
-  const migrate = migrateLines({ amountLux: lux, cfg: testnet, duskAccount: ACCOUNT, fee: null, network: "ethereum" });
-  // The approval, field by field: the network, the token, the spender, a cap of exactly the amount, and its fee.
-  const approval = byLabel(approve);
-  assert.equal(approval.Network.value, "Sepolia, chain 11155111");
-  assert.deepEqual([approval.Token.value, approval.Token.address], ["ERC20 DUSK", tokenContract]);
-  assert.equal(approval.Spender.address, migrationContract);
-  assert.equal(approval["Spending cap"].value, "1,000 ERC20 DUSK");
-  assert.deepEqual(amountsIn(approval["Network fee"].value), ["0.000092 ETH"]);
-  // The migration, by the arguments the contract names: the amount in wei, the Dusk account it pays, and what leaves the wallet.
-  const migration = byLabel(migrate);
-  assert.equal(migration["Interacting with"].address, migrationContract);
-  assert.equal(migration.amount.value, "1000000000000000000000");
-  assert.deepEqual(amountsIn(migration.amount.note), ["1,000 DUSK"]);
-  assert.equal(migration.targetAddress.address, ACCOUNT);
-  assert.equal(migration["Estimated change"].value, "−1,000 ERC20 DUSK");
-  // A fee not estimated yet isn't made up.
-  assert.deepEqual(amountsIn(migration["Network fee"].value), []);
+  const approve = approveLines({ cfg: testnet, network: "ethereum" });
+  const migrate = migrateLines({ amountLux: lux, cfg: testnet, network: "ethereum" });
 
   const spender = { address: migrationContract, name: "Dusk migration contract", network: "ethereum" };
   const vm = (current) => ({
@@ -306,14 +290,6 @@ test("a revoke is reviewed as its wallet shows it: an approval of 0, and nothing
   assert.deepEqual([review.lead.amount, review.lead.unit, review.lead.chain], ["0.03", "ERC20 DUSK", "ethereum"]);
   assert.match(review.lead.line, exactly("0xd63bB1…fE8df4"));
   assert.deepEqual(amountsIn(review.lead.line), []);
-  // Its one wallet step, field by field: the network, the token, the spender, a cap of 0, and its fee.
-  const [step] = review.steps;
-  const lines = byLabel(step.lines);
-  assert.equal(lines.Network.value, "Sepolia, chain 11155111");
-  assert.deepEqual([lines.Token.value, lines.Token.address], ["ERC20 DUSK", tokenContract]);
-  assert.equal(lines.Spender.address, migrationContract);
-  assert.equal(lines["Spending cap"].value, "0 ERC20 DUSK");
-  assert.deepEqual(amountsIn(lines["Network fee"].value), ["0.000026 ETH"]);
   assert.deepEqual(review.feeRows.map((row) => [row.key, amountsIn(row.value)]), [["fee", ["0.000026 ETH"]]]);
   // The ETH it has, against the fee above.
   assert.deepEqual(amountsIn(review.checks[0].html), ["0.009 ETH"]);
@@ -334,72 +310,59 @@ test("a revoke is reviewed as its wallet shows it: an approval of 0, and nothing
   assertUnlimited(unlimited.lead.amount);
   assert.equal(unlimited.lead.unit, "");
   assertUnlimited(fieldOf(sheetOf(unlimited), unlimited.lead.label).text);
-  assert.deepEqual(amountsIn(byLabel(unlimited.steps[0].lines)["Network fee"].value), []);
-  assert.match(byLabel(unlimited.steps[0].lines)["Network fee"].value, exactly("ETH"));
+  assert.deepEqual(amountsIn(unlimited.feeRows[0].value), []);
+  assert.match(unlimited.feeRows[0].value, exactly("ETH"));
 });
 
-// Dusk Wallet's approval windows (ux/extension-approvals): the lines it prints, without their headings.
-const rowsOf = (lines) => lines.filter((line) => !line.kind);
 // What the bridge sent Dusk Wallet for 0.1 DUSK on testnet: the window prints
 // its call data as "40 bytes · sha256=2f64b19f5ac0…731c7c2a".
 const SHOT = "0x96BA8D18dBa0a9B933c2e733EA07F47767dc893e";
 const shotDeposit = {
   contractId: DUSKEVM.VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID,
   depositLux: 100_000_000n,
-  display: { label: "Bridge 0.1 DUSK to DuskEVM", recipient: SHOT },
   fnArgs: encodeDepositArgs({ amountLux: 100_000_000n, minGasLimit: 200_000, to: SHOT }),
   fnName: "depositETHToWithValue",
-  gas: { limit: "5000000", price: "1" },
 };
-// The site's own words, folded, and marked as not checked by the wallet.
-function assertSiteLine(lines, display) {
-  const site = rowsOf(lines).filter((line) => line.value === JSON.stringify(display));
-  assert.equal(site.length, 1);
-  assert.equal(site[0].fold, true);
-  assert.match(site[0].label, /\b(?:not checked|unverified)\b/iu);
-}
-
-test("a deposit lists Dusk Wallet's bridge window: the recipient in full, the amount, the fee and the total, the contract and its call", async () => {
+/** What a review lists under Details of its wallet step's `lines`, beside what the review says itself. */
+const detailsOf = (lines, vm) => {
+  const sheet = reviewSheet({ canConfirm: true, cfgLinks: explorer, checks: [], confirmLabel: "Confirm", feeRows: [], privacy: PUBLIC_LINE, steps: [{ current: true, lines, ready: true, walletName: "Dusk Wallet" }], sub: "", ...vm });
+  return partsOf(sheet, "wl-more")[0];
+};
+test("a deposit's lines are read from its call, as Dusk Wallet reads it: the recipient in full, the amount, the contract and its call", async () => {
   const lines = await duskCallLines({ ...shotDeposit, chainId: "dusk:2", from: ACCOUNT, note: "The DuskEVM bridge contract on Dusk." });
-  // A call the window reads as the bridge's: what it sends, and to whom.
-  assert.deepEqual([lines[0].amount, lines[0].toFull, Boolean(lines[0].tag)], ["0.1 DUSK", SHOT, true]);
-  // Field by field: the recipient, the amount, who pays, the fee at its most and the total, the contract, the deposit, and the call.
   const rows = byLabel(lines);
   assert.deepEqual([rows["DuskEVM recipient"].address, rows["DuskEVM recipient"].network], [SHOT, "dusk-evm"]);
   assert.equal(rows.Amount.value, "0.1 DUSK");
   assert.deepEqual([rows.From.value, rows.From.full, rows.From.suffix], ["21n5nc…fMMLNz", ACCOUNT, "Public"]);
-  assert.deepEqual(amountsIn(rows["Network fee"].value), ["≤0.005 DUSK"]);
-  assert.deepEqual(amountsIn(rows.Total.value), ["≤0.105 DUSK"]);
   assert.deepEqual([rows.Contract.name, rows.Contract.value, rows.Contract.full], ["DuskEVM bridge", "2257e5…a1b31d", DUSKEVM.VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID]);
   assert.equal(rows.Deposit.value, "0.1 DUSK");
   assert.deepEqual([rows.Method.value, rows.Method.fold], ["depositETHToWithValue", true]);
   assert.deepEqual([rows["Call data"].value, rows["Call data"].fold], ["40 bytes · sha256=2f64b19f5ac0…731c7c2a", true]);
-  assertSiteLine(lines, shotDeposit.display);
-  // As the review shows it: the recipient in full and copied as it is; the fee and the total each in its own field.
-  const view = walletLines(lines, explorer);
+  // A review that named another recipient and amount than its call carries would list the call's own, the recipient in full and copied as it is.
+  const view = detailsOf(lines, {
+    receive: { account: EVM, amount: "0.2", chain: "dusk-evm", full: true, unit: "DUSK", where: "DuskEVM" },
+    send: { account: "", amount: "0.2", chain: "dusk", unit: "DUSK", where: "Dusk" },
+  });
   assertShownInFull(fieldOf(view, "DuskEVM recipient"), SHOT, DUSKEVM_ADDRESS(SHOT));
+  for (const label of ["Amount", "Deposit"]) assert.deepEqual(amountsIn(fieldOf(view, label).text), ["0.1 DUSK"]);
   assert.match(fieldOf(view, "From").text, exactly("21n5nc…fMMLNz"));
-  assert.deepEqual(amountsIn(fieldOf(view, "Network fee").text), ["≤0.005 DUSK"]);
-  assert.deepEqual(amountsIn(fieldOf(view, "Total").text), ["≤0.105 DUSK"]);
   // With the .dusk name Dusk Wallet sent, From reads as the window does.
   const named = byLabel(await duskCallLines({ ...shotDeposit, chainId: "dusk:2", from: ACCOUNT, fromName: "alice.dusk" }));
   assert.deepEqual([named.From.value, named.From.full, named.From.suffix], ["alice.dusk", ACCOUNT, "Public"]);
 
   // Where Dusk Wallet doesn't read the call (Mainnet, another contract,
   // arguments that aren't a deposit), it's a plain contract call: no recipient
-  // read from it, nothing said to be the bridge's, its call data to check by its hash.
+  // read from it, its call data to check by its hash.
   for (const other of [{ chainId: "dusk:1" }, { chainId: "dusk:2", contractId: "ab".repeat(32) }, { chainId: "dusk:2", fnArgs: Uint8Array.from([1, 2, 3]) }]) {
-    const plain = await duskCallLines({ ...shotDeposit, ...other, from: ACCOUNT });
-    assert.deepEqual([plain[0].amount, plain[0].toFull, plain[0].tag], ["0.1 DUSK", undefined, undefined]);
-    const call = byLabel(plain)["Call data"];
-    assert.match(call.value, /^\d+ bytes · sha256=[0-9a-f]{12}…[0-9a-f]{8}$/u);
-    assert.match(call.note, /\bcheck the sha256\b/iu);
-    assert.equal(byLabel(plain).Deposit.value, "0.1 DUSK");
-    assertSiteLine(plain, shotDeposit.display);
+    const plain = byLabel(await duskCallLines({ ...shotDeposit, ...other, from: ACCOUNT }));
+    assert.deepEqual(Object.keys(plain), ["From", "Contract", "Deposit", "Method", "Call data"]);
+    assert.match(plain["Call data"].value, /^\d+ bytes · sha256=[0-9a-f]{12}…[0-9a-f]{8}$/u);
+    assert.match(plain["Call data"].note, /\bcheck the sha256\b/iu);
+    assert.equal(plain.Deposit.value, "0.1 DUSK");
   }
-  // A contract the network doesn't name: its ID alone, 6…6.
+  // A contract the network doesn't name: its ID alone, 6…6, and what it is.
   const unnamed = byLabel(await duskCallLines({ ...shotDeposit, chainId: "dusk:2", contractId: "AB".repeat(32), from: ACCOUNT, note: "A contract." }));
-  assert.deepEqual([unnamed.Contract.name, unnamed.Contract.value], [undefined, "ababab…ababab"]);
+  assert.deepEqual([unnamed.Contract.name, unnamed.Contract.value, unnamed.Contract.note], [undefined, "ababab…ababab", "A contract."]);
 });
 
 test("a deposit's review lists under Details only what Dusk Wallet shows that the review doesn't: its contract and its call", async () => {
@@ -409,7 +372,7 @@ test("a deposit's review lists under Details only what Dusk Wallet shows that th
     receive: { account: SHOT, amount: "0.1", chain: "dusk-evm", full: true, unit: "DUSK", where: "DuskEVM" }, send: { account: "21n5nc…fMMLNz", amount: "0.1", chain: "dusk", unit: "DUSK", where: "Dusk" },
     steps: [{ current: true, lines, ready: true, walletName: "Dusk Wallet" }], sub: "",
   });
-  // Not the recipient, the amount, the account it's from, the fee, the total or the site's own words: the review says those.
+  // Not the recipient, the amount or the account it's from: the review says those.
   const [details] = partsOf(sheet, "wl-more");
   assert.deepEqual(fieldsOf(details).map((field) => [field.label, field.text]), [
     ["Contract", "DuskEVM bridge · 2257e5…a1b31d"],
@@ -420,112 +383,70 @@ test("a deposit's review lists under Details only what Dusk Wallet shows that th
   assert.ok(textOf(sheet).split(" ").includes(SHOT));
 });
 
-test("a proof or claim lists what the withdrawal pays, to whom, and who sent it; proving moves no DUSK, its fee is all it costs", async () => {
+test("a proof or claim lists what its call says the withdrawal pays, to whom, and who sent it", async () => {
   // Testnet's 1,008 DUSK withdrawal to an account, proved, as the Portal's driver encodes the call.
   const portal = {
     chainId: "dusk:2",
     contractId: DUSKEVM.VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID,
-    display: { label: "Prove a DuskEVM withdrawal" },
     fnArgs: portalCall("proveWithdrawalTransaction", [withdrawalInput(messagePassedLog), u256(29), OUTPUT_ROOT_PROOF, [[0x20, 0x01]]]),
     fnName: "proveWithdrawalTransaction",
     from: ACCOUNT,
-    gas: { limit: "50519542", price: "1" },
   };
-  const prove = await duskCallLines(portal);
-  // As the window leads since wallet#149: what it costs, marked as a cost, then the withdrawal it's for and whom that pays.
-  assert.deepEqual([prove[0].amount, Boolean(prove[0].lead), prove[0].to, prove[0].toFull, Boolean(prove[0].tag)], ["0.0506 DUSK", true, "213qXN…V5JJ9Y", PAID, true]);
-  assert.deepEqual(amountsIn(prove[0].prefix), ["1,008 DUSK"]);
-  // What it says of itself: what it costs at most, and that proving moves no DUSK and pays nothing out.
-  assert.deepEqual(amountsIn(`${prove[0].lead} ${prove[0].amount}`), ["≤0.0506 DUSK"]);
-  assert.match(prove[0].sub, MOVES_NO_DUSK);
-  assert.doesNotMatch([prove[0].title, prove[0].lead, prove[0].sub].join(" "), PAYS_OUT);
-  const proof = byLabel(prove);
+  const lines = await duskCallLines(portal);
+  const proof = byLabel(lines);
+  // No payer and nothing deposited: proving moves no DUSK.
+  assert.deepEqual(Object.keys(proof), ["Pays to", "Amount", "Sent from DuskEVM", "Contract", "Method", "Call data"]);
   assert.equal(proof["Pays to"].address, PAID);
   assert.equal(proof.Amount.value, "1,008 DUSK");
   // The sender as the window checksums it.
   assert.equal(proof["Sent from DuskEVM"].address, "0x75685f9D88749B583732B40d56fe007cD404b72D");
-  // A maximum rounds up past 4 decimals, so it never reads lower than it can be. Proving moves no DUSK: nothing deposited, its total is its fee.
-  assert.deepEqual(amountsIn(proof["Network fee"].value), ["≤0.0506 DUSK"]);
-  assert.deepEqual(amountsIn(proof.Total.value), ["≤0.0506 DUSK"]);
-  assert.equal(proof.Deposit, undefined);
   assert.deepEqual([proof.Contract.name, proof.Contract.value], ["DuskEVM bridge portal", "14eeb3…3fb1b9"]);
   assert.equal(proof.Method.value, "proveWithdrawalTransaction");
   assert.match(proof["Call data"].value, /^\d+ bytes · sha256=[0-9a-f]{12}…[0-9a-f]{8}$/u);
-  // As the review shows it: the payee and the sender in full and copied as they are, the amount and the total each in its own field.
-  const view = walletLines(prove, explorer);
-  // Its head as shown: the cost at most, then the withdrawal it's for; and that proving moves no DUSK and pays nothing out.
-  assert.deepEqual(amountsIn(partsOf(view, "wlhd")[0]), ["≤0.0506 DUSK", "1,008 DUSK"]);
-  assert.match(textOf(view), MOVES_NO_DUSK);
-  assert.doesNotMatch(textOf(view), PAYS_OUT);
-  assertShownInFull(fieldOf(view, "Pays to"), PAID, DUSK_ACCOUNT(PAID));
+  // Beside a review that says the amount and the payee: the sender in full and copied as it is, the contract and the call.
+  const lead = { amount: "1,008", chain: "dusk", label: "Withdrawal", line: "", payee: PAID };
+  const view = detailsOf(lines, { lead });
+  assert.deepEqual(fieldsOf(view).map((field) => field.label), ["Sent from DuskEVM", "Contract", "Method", "Call data"]);
   assertShownInFull(fieldOf(view, "Sent from DuskEVM"), "0x75685f9D88749B583732B40d56fe007cD404b72D", DUSKEVM_ADDRESS("0x75685f9D88749B583732B40d56fe007cD404b72D"));
-  assert.deepEqual(amountsIn(fieldOf(view, "Amount").text), ["1,008 DUSK"]);
-  assert.deepEqual(amountsIn(fieldOf(view, "Total").text), ["≤0.0506 DUSK"]);
+  // One that named another payee would list the call's own, in full.
+  assertShownInFull(fieldOf(detailsOf(lines, { lead: { ...lead, payee: ACCOUNT } }), "Pays to"), PAID, DUSK_ACCOUNT(PAID));
 
-  // Testnet's 10 DUSK withdrawal that credits a contract, claimed: it pays that contract, and costs its fee too.
-  const claim = await duskCallLines({ ...portal, fnArgs: portalCall("finalizeWithdrawalTransaction", withdrawalInput(contractCreditLog)), fnName: "finalizeWithdrawalTransaction" });
-  assert.deepEqual(amountsIn(claim[0].prefix), ["10 DUSK"]);
-  assert.deepEqual([claim[0].to, claim[0].toFull], ["ed7176…44a0af", "ed7176a3a7845a577732395887494965ae49c0daf29672d4370121b51844a0af"]);
-  const payout = byLabel(claim);
+  // Testnet's 10 DUSK withdrawal that credits a contract, claimed: it pays that contract.
+  const payout = byLabel(await duskCallLines({ ...portal, fnArgs: portalCall("finalizeWithdrawalTransaction", withdrawalInput(contractCreditLog)), fnName: "finalizeWithdrawalTransaction" }));
   assert.equal(payout["Pays to contract"].value, "ed7176a3a7845a577732395887494965ae49c0daf29672d4370121b51844a0af");
   assert.equal(payout.Amount.value, "10 DUSK");
   assert.equal(payout.Method.value, "finalizeWithdrawalTransaction");
-  assert.deepEqual(amountsIn(payout.Total.value), amountsIn(payout["Network fee"].value));
-  assert.equal(payout.Deposit, undefined);
-  assert.notEqual(prove[0].title, claim[0].title);
-  assert.doesNotMatch(claim[0].sub, MOVES_NO_DUSK);
   // An amount finer than a Lux keeps all 18 decimals.
   assert.equal(withdrawalAmount(10n ** 18n + 1n), "1.000000000000000001 DUSK");
 
-  // A call the window can't read is a plain contract call: it sends nothing, and its bytes are to check.
-  const plain = await duskCallLines({ ...portal, fnArgs: Uint8Array.from([1, 2, 3]) });
-  assert.deepEqual([plain[0].amount, plain[0].toFull, plain[0].tag], ["", undefined, undefined]);
-  assert.equal(byLabel(plain)["Call data"].value, "3 bytes · sha256=039058c6f2c0…011cfb81");
+  // A call the window can't read is a plain contract call: its bytes are to check.
+  const plain = byLabel(await duskCallLines({ ...portal, fnArgs: Uint8Array.from([1, 2, 3]) }));
+  assert.deepEqual(Object.keys(plain), ["From", "Contract", "Method", "Call data"]);
+  assert.equal(plain["Call data"].value, "3 bytes · sha256=039058c6f2c0…011cfb81");
 });
 
-test("a transfer to the bridge's account lists Dusk Wallet's bridge window: what's sent, the bridge fee, what arrives, and to whom", () => {
-  const gas = { limit: "2500000", price: "1" };
-  const transfer = (cfg, patch = {}) =>
-    duskTransferLines({ amountLux: 2_000_000_000n, chainId: cfg.dusk.chainId, from: ACCOUNT, fromName: "alice.dusk", gas, memo: EVM, to: cfg.service.account, ...patch });
-  // Mainnet's to BNB Smart Chain (wallet#150): 2 DUSK sent, 1 DUSK bridge fee, 1 DUSK arrives.
-  const bsc = transfer(mainnet);
-  assert.deepEqual([bsc[0].amount, bsc[0].toFull, Boolean(bsc[0].tag)], ["2 DUSK", EVM, true]);
-  assert.deepEqual(amountsIn(bsc[0].sub), ["2 DUSK", "1 DUSK", "1 DUSK"]);
-  // Field by field: the fee and the total, who pays, the bridge's account on Dusk, and the recipient there.
-  const rows = byLabel(bsc);
-  assert.deepEqual(amountsIn(rows["Network fee"].value), ["≤0.0025 DUSK"]);
-  assert.deepEqual(amountsIn(rows.Total.value), ["≤2.0025 DUSK"]);
+test("a transfer to the bridge's account lists who pays it and that account, in full, with the chain it pays out on where Dusk Wallet knows it", () => {
+  const transfer = (cfg, patch = {}) => duskTransferLines({ chainId: cfg.dusk.chainId, from: ACCOUNT, fromName: "alice.dusk", to: cfg.service.account, ...patch });
+  const lines = transfer(mainnet);
+  const rows = byLabel(lines);
   assert.deepEqual([rows.From.value, rows.From.full, rows.From.suffix], ["alice.dusk", ACCOUNT, "Public"]);
-  assert.deepEqual([rows.To.address, rows.To.network], [mainnet.service.account, "dusk"]);
-  assert.deepEqual([rows["Recipient on BNB Smart Chain"].address, rows["Recipient on BNB Smart Chain"].network], [EVM, "bsc"]);
-  // As the review shows it: the bridge's account and the recipient in full, each copied as it is.
-  const view = walletLines(bsc, { explorer: (network, address) => explorerAddressUrl(mainnet, network, address) });
+  assert.deepEqual([rows.To.address, rows.To.network, rows.To.value], [mainnet.service.account, "dusk", "The bridge's account for BNB Smart Chain"]);
+  const view = detailsOf(lines, {
+    cfgLinks: { explorer: (network, address) => explorerAddressUrl(mainnet, network, address) },
+    receive: { account: EVM, amount: "1", chain: "bsc", full: true, unit: "BEP20 DUSK", where: "BNB Smart Chain" },
+    send: { account: "", amount: "2", chain: "dusk", unit: "DUSK", where: "Dusk · alice.dusk" },
+  });
+  assert.deepEqual(fieldsOf(view).map((field) => field.label), ["To"]);
   assertShownInFull(fieldOf(view, "To"), mainnet.service.account, `https://explorer.dusk.network/accounts/?key=${mainnet.service.account}`);
-  assertShownInFull(fieldOf(view, "Recipient on BNB Smart Chain"), EVM, `https://bscscan.com/address/${EVM}`);
-  assert.deepEqual(amountsIn(fieldOf(view, "Total").text), ["≤2.0025 DUSK"]);
-  // Testnet's to Sepolia, which the bridge doesn't pay out on now: nothing arrives.
-  const sepolia = transfer(testnet);
-  assert.deepEqual(amountsIn(sepolia[0].sub), ["2 DUSK", "1 DUSK"]);
-  assert.equal(byLabel(sepolia).To.address, testnet.service.account);
-  assert.equal(byLabel(sepolia)["Recipient on Sepolia"].address, EVM);
-  // Nothing arrives when the fee takes it all, or without an address there in the memo: then no recipient is read from it, and the memo shows as it is.
-  assert.deepEqual(amountsIn(transfer(mainnet, { amountLux: 1_000_000_000n })[0].sub), ["1 DUSK", "1 DUSK"]);
-  for (const memo of ["not an address", EVM.replace("B", "b")]) {
-    const unread = transfer(mainnet, { memo });
-    assert.deepEqual(amountsIn(unread[0].sub), ["2 DUSK", "1 DUSK"]);
-    assert.equal("to" in unread[0], false);
-    const recipient = byLabel(unread)["Recipient on BNB Smart Chain"];
-    assert.deepEqual([recipient.value, recipient.mono, recipient.address], [memo, true, undefined]);
-  }
-  // An account the wallet doesn't know as the bridge's: a plain payment, its memo shown as it is.
-  const pay = transfer(mainnet, { to: ACCOUNT });
-  assert.deepEqual([pay[0].amount, pay[0].toFull, pay[0].tag], ["2 DUSK", ACCOUNT, undefined]);
-  assert.deepEqual([byLabel(pay).To.address, byLabel(pay).Memo.value], [ACCOUNT, EVM]);
+  assert.deepEqual([byLabel(transfer(testnet)).To.address, byLabel(transfer(testnet)).To.value], [testnet.service.account, "The bridge's account for Sepolia"]);
+  // An account the wallet doesn't know as the bridge's: its address alone.
+  const { To } = byLabel(transfer(mainnet, { to: ACCOUNT }));
+  assert.deepEqual([To.address, To.value], [ACCOUNT, undefined]);
 });
 
 test("fees and totals read as Dusk Wallet writes them", () => {
   // A maximum: exact to 4 decimals, rounded up past them, trailing zeros trimmed.
-  assert.deepEqual([0n, 49_999n, 50_000n, 2_500_000n, 5_000_000n, 105_000_000n, 1_000_010_000n, 12_345_678_912_345n].map(walletFee), [
+  assert.deepEqual([0n, 49_999n, 50_000n, 2_500_000n, 5_000_000n, 105_000_000n, 1_000_010_000n, 12_345_678_912_345n].map((lux) => `${formatMaxFee(lux)} DUSK`), [
     "0 DUSK", "0.00005 DUSK", "0.00005 DUSK", "0.0025 DUSK", "0.005 DUSK", "0.105 DUSK", "1.0001 DUSK", "12,345.679 DUSK",
   ]);
 });
@@ -1054,14 +975,6 @@ test("a proof's review says what it costs and moves no DUSK, and whom the withdr
   assert.match(textOf(sheet), MOVES_NO_DUSK);
   assert.doesNotMatch(textOf(sheet), PAYS_OUT);
   assert.ok(textOf(sheet).includes(prove.notYours), sheet);
-});
-
-test("the form says what's available after the fee, to 4 decimals", () => {
-  // 1,483.112423314 DUSK less the 0.005 maximum fee.
-  const available = (route, held) => (({ available: amount, canMax }) => [amount, canMax])(availableLine(route, held));
-  assert.deepEqual(available(T["duskevm-deposit"], 1_483_107_423_314n), ["1,483.1074 DUSK", true]);
-  assert.deepEqual(available(T.migration, 2_500_000_000_000n), ["2,500 ERC20 DUSK", true]);
-  assert.equal(availableLine(T["duskevm-deposit"], null).available, "");
 });
 
 test("a Dusk review's fees and balance check follow the price its request was built with", () => {

@@ -15,10 +15,10 @@ import { routes } from "@dusk-network/networks";
 import { formatEvmAddress } from "@dusk-network/networks/format";
 
 import { entryId } from "./activity.js";
+import { WEI_PER_LUX } from "./format.js";
 import { pageStorage as defaultStorage } from "./page-storage.js";
 import { heldForAnother, heldInEscrow, sentToSomeoneElse, withdrawalNextAction } from "./transfer-view.js";
 
-const WEI_PER_LUX = 1_000_000_000n;
 const TERMINAL = new Set(["completed", "failed"]);
 const STORAGE_PREFIX = "dusk-bridge:discovery:v1";
 
@@ -151,7 +151,8 @@ function historyStore(key, cfg, storage) {
  * kept, a transfer that ended stays ended, and both sides' parties are kept.
  */
 export function mergeTransfer(existing, update) {
-  if (!existing) return { status: "pending", ...update, parties: [...new Set((update.parties ?? []).filter(Boolean).map(partyKey))] };
+  const parties = [...new Set([...(existing?.parties ?? []), ...(update.parties ?? [])].filter(Boolean).map(partyKey))];
+  if (!existing) return { status: "pending", ...update, parties };
   const merged = { ...existing };
   // An amount once known stays: the account's history reads what its balance
   // moved, a gas refund paid with the transfer included.
@@ -162,7 +163,7 @@ export function mergeTransfer(existing, update) {
     merged.status = existing.status;
     merged.note = existing.note;
   }
-  merged.parties = [...new Set([...(existing.parties ?? []), ...(update.parties ?? [])].filter(Boolean).map(partyKey))];
+  merged.parties = parties;
   merged.sentHere = Boolean(existing.sentHere || update.sentHere);
   merged.createdAt = [existing.createdAt, update.createdAt].filter(Boolean).sort()[0] ?? existing.createdAt;
   return merged;
@@ -221,24 +222,14 @@ export function groupTransfers(entries, routeOf, owner = "") {
 
 /** An archive record as a transfer entry, or null when it isn't one yet. */
 export function entryFromHistory(record, account, cfg) {
-  const parties = [account, record.destination];
-  if (record.kind === "deposit")
+  const to = record.kind === "deposit" ? "dusk-evm" : record.kind === "service" ? cfg.service?.network : null;
+  if (to)
     return {
       amountLux: record.amountLux,
       destination: record.destination ?? undefined,
       hash: record.hash,
-      parties,
-      routeId: "dusk-to-dusk-evm",
-      sender: account,
-      sourceAt: record.sourceAt ?? undefined,
-    };
-  if (record.kind === "service" && cfg.service)
-    return {
-      amountLux: record.amountLux,
-      destination: record.destination ?? undefined,
-      hash: record.hash,
-      parties,
-      routeId: `dusk-to-${cfg.service.network}`,
+      parties: [account, record.destination],
+      routeId: `dusk-to-${to}`,
       sender: account,
       sourceAt: record.sourceAt ?? undefined,
     };

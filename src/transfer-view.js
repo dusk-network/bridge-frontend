@@ -14,13 +14,14 @@ import {
   clockChangeNote,
   formatDateTime,
   formatDusk,
+  formatLux,
   formatShort,
   formatShortDay,
-  formatToken,
   formatTokenShort,
+  formatUnitsGrouped,
 } from "./format.js";
 import { duskRecipientHash } from "./hyperlane.js";
-import { networkName, tokenName } from "./names.js";
+import { explorerOf, networkName, routeUnits } from "./names.js";
 import { lateAfterSeconds, routeTime, routeTimeText } from "./route-times.js";
 import { STATUS_WORDS } from "./tracking.js";
 import { WITHDRAWAL_GAS_REFUSAL } from "./gas.js";
@@ -39,10 +40,9 @@ const withoutPrefix = (hash) => String(hash).replace(/^0x/iu, "");
 /** A transaction's page on its network's explorer. */
 export function explorerTxUrl(cfg, network, hash) {
   if (!hash) return null;
-  if (network === "dusk")
-    return `${cfg.dusk.explorerUrl.replace(/\/+$/u, "")}/transactions/transaction?id=${withoutPrefix(hash)}`;
-  const explorer = network === "dusk-evm" ? cfg.duskEvm.explorerUrl : cfg.evmNetworks[network]?.explorerUrl;
-  return explorer ? `${explorer.replace(/\/+$/u, "")}/tx/${withPrefix(hash)}` : null;
+  const explorer = explorerOf(cfg, network);
+  if (network === "dusk") return `${explorer}/transactions/transaction?id=${withoutPrefix(hash)}`;
+  return explorer ? `${explorer}/tx/${withPrefix(hash)}` : null;
 }
 
 /** `text` with its middle left out: `head` characters, "…", `tail` characters. */
@@ -228,6 +228,9 @@ function step(key, title, state, extra = {}) {
   return { at: null, detail: "", hash: null, key, network: null, state, title, ...extra };
 }
 
+/** A step's time, as a record keeps it and as the page writes it (`when`). */
+const timed = (ms, when) => ({ at: ms ?? null, atText: when(ms) });
+
 /**
  * When a waiting withdrawal can be claimed, as the chain says (`claimFrom`):
  * exact once its game has resolved, the earliest before that, and overdue
@@ -241,92 +244,68 @@ function claimTiming(entry) {
 
 const REJECTED_PROOF = "The proof was rejected. Prove again once DuskEVM reports a new output.";
 
-function withdrawalSteps(entry, cfg, { account, locale, name, now, time: usual, timeZone, year }) {
+function withdrawalSteps(entry, cfg, { account, name, time: usual, when }) {
   const stage = entry.stage ?? "submitted";
-  const time = (ms) => (ms ? formatDateTime(ms, { locale, now, timeZone, year }) : "");
-  // Failed on DuskEVM, or no withdrawal at all: nothing after it waits or is
-  // anyone's turn. Its own step is failed or done as every route's is
-  // (`sentState`); why is the receipt's caption.
-  if (entry.status === "failed")
-    return [
-      step("sent", `Sent on ${networkName(cfg, "dusk-evm")}`, sentState(entry), {
-        at: entry.sourceAt ?? null,
-        atText: time(entry.sourceAt),
-        hash: entry.hash,
-        network: "dusk-evm",
-      }),
-      step("prove", "Prove on Dusk", "todo"),
-      step("claim", "Claim on Dusk", "todo"),
-    ];
-  // The current stage decides: a proof the Portal rejected leaves the
-  // withdrawal ready to prove again, whatever proof times are kept.
-  const proved = ["proven_waiting", "ready_to_finalize", "finalize_submitted", "finalized"].includes(stage);
-  const claimed = stage === "finalized";
-  const sent = step("sent", `Sent on ${networkName(cfg, "dusk-evm")}`, entry.sourceAt ? "done" : "now", {
-    at: entry.sourceAt ?? null,
-    atText: time(entry.sourceAt),
-    detail: entry.sourceAt ? "" : "Waiting for DuskEVM",
+  const failed = entry.status === "failed";
+  const sent = step("sent", `Sent on ${networkName(cfg, "dusk-evm")}`, failed ? sentState(entry) : entry.sourceAt ? "done" : "now", {
+    ...timed(entry.sourceAt, when),
+    detail: failed || entry.sourceAt ? "" : "Waiting for DuskEVM",
     hash: entry.hash,
     network: "dusk-evm",
   });
+  // Failed on DuskEVM, or no withdrawal at all: nothing after it waits or is
+  // anyone's turn. Its own step is failed or done as every route's is
+  // (`sentState`); why is the receipt's caption.
+  if (failed) return [sent, step("prove", "Prove on Dusk", "todo"), step("claim", "Claim on Dusk", "todo")];
+  // The current stage decides: a proof the Portal rejected leaves the
+  // withdrawal ready to prove again, whatever proof times are kept.
+  const proved = ["proven_waiting", "ready_to_finalize", "finalize_submitted", "finalized"].includes(stage);
   let prove;
   if (proved)
     prove = step("prove", "Proved on Dusk", "done", {
-      at: entry.provenAt ?? entry.proveAt ?? null,
-      atText: time(entry.provenAt ?? entry.proveAt),
+      ...timed(entry.provenAt ?? entry.proveAt, when),
       detail: entry.proveHash ? "By you" : "",
       hash: entry.proveHash ?? null,
       network: "dusk",
     });
-  else if (stage === "ready_to_prove")
+  else if (stage === "ready_to_prove" || stage === "prove_submitted") {
+    const under = stage === "prove_submitted" || entry.pendingAction === "prove";
     // Ready: its button says so.
-    prove = step("prove", "Prove on Dusk", entry.pendingAction === "prove" ? "now" : "turn", {
-      detail: entry.pendingAction === "prove"
-        ? "Proof sent, waiting for Dusk"
-        : entry.provenByOther
-          ? provenByOtherLine(entry, account, name)
-          : "",
+    prove = step("prove", "Prove on Dusk", under ? "now" : "turn", {
+      detail: under ? "Proof sent, waiting for Dusk" : entry.provenByOther ? provenByOtherLine(entry, account, name) : "",
       hash: entry.pendingHash ?? null,
       network: "dusk",
     });
-  else if (stage === "prove_submitted")
-    prove = step("prove", "Prove on Dusk", "now", { detail: "Proof sent, waiting for Dusk", hash: entry.pendingHash ?? null, network: "dusk" });
-  else
+  } else
     prove = step("prove", "Prove on Dusk", entry.sourceAt ? "now" : "todo", {
       // From when it can be proved: about an output after it was sent.
-      detail: entry.sourceAt && usual?.prove ? `From about ${time(entry.sourceAt + usual.prove * 1_000)}` : "",
+      detail: entry.sourceAt && usual?.prove ? `From about ${when(entry.sourceAt + usual.prove * 1_000)}` : "",
     });
 
   let claim;
-  if (claimed)
-    claim = step("claim", "Claimed on Dusk", "done", {
-      at: entry.claimAt ?? null,
-      atText: time(entry.claimAt),
-      hash: entry.claimHash ?? null,
-      network: "dusk",
-    });
-  else if (stage === "ready_to_finalize")
-    claim = step("claim", "Claim on Dusk", entry.pendingAction === "finalize" ? "now" : "turn", {
-      detail: entry.pendingAction === "finalize" ? "Claim sent, waiting for Dusk" : "",
-      hash: entry.pendingHash ?? null,
-      network: "dusk",
-    });
-  else if (stage === "finalize_submitted")
-    claim = step("claim", "Claim on Dusk", "now", { detail: "Claim sent, waiting for Dusk", hash: entry.pendingHash ?? null, network: "dusk" });
+  if (stage === "finalized") claim = claimedStep(entry, when);
+  else if (stage === "ready_to_finalize" || stage === "finalize_submitted")
+    claim = claimStep(entry, stage === "finalize_submitted" || entry.pendingAction === "finalize");
   else if (stage === "proven_waiting" && entry.proofRejected)
     claim = step("claim", "Claim on Dusk", "todo", { detail: REJECTED_PROOF });
   else if (stage === "proven_waiting") {
     const timing = claimTiming(entry);
     claim = step("claim", "Claim on Dusk", "now", {
       detail: timing.overdue
-        ? claimText(timing, time)
+        ? claimText(timing, when)
         : timing.at
-          ? `${timing.exact ? "From" : "From about"} ${time(timing.at)}`
+          ? `${timing.exact ? "From" : "From about"} ${when(timing.at)}`
           : afterTheProof(usual),
     });
   } else claim = step("claim", "Claim on Dusk", "todo", { detail: usual?.maturity ? `${durationWords(usual.maturity)} after you prove` : "" });
   return [sent, prove, claim];
 }
+
+/** A claim that's ready, whose button says so, or that went out (`under`): a withdrawal's, or of what a route holds. */
+const claimStep = (entry, under) =>
+  step("claim", "Claim on Dusk", under ? "now" : "turn", { detail: under ? "Claim sent, waiting for Dusk" : "", hash: entry.pendingHash ?? null, network: "dusk" });
+
+const claimedStep = (entry, when) => step("claim", "Claimed on Dusk", "done", { ...timed(entry.claimAt, when), hash: entry.claimHash ?? null, network: "dusk" });
 
 /** A proven withdrawal whose date isn't read yet: "7 days after the proof at the soonest". */
 const afterTheProof = (time) => (time?.maturity ? `${durationWords(time.maturity)} after the proof at the soonest` : "");
@@ -356,28 +335,22 @@ function sentState(entry) {
  * transaction. One step, not two: it's one transaction. Why one failed is the
  * receipt's caption.
  */
-function sentStep(entry, from, network, time) {
-  return step("sent", `Sent from ${from}`, sentState(entry), {
-    at: entry.sourceAt ?? null,
-    atText: time(entry.sourceAt),
-    hash: entry.hash,
-    network,
-  });
-}
+const sentStep = (entry, route, cfg, when) =>
+  step("sent", `Sent from ${networkName(cfg, route.from.id)}`, sentState(entry), { ...timed(entry.sourceAt, when), hash: entry.hash, network: route.from.id });
 
-function sourceSteps(entry, route, cfg, { locale, now, timeZone, year }) {
-  const time = (ms) => (ms ? formatDateTime(ms, { locale, now, timeZone, year }) : "");
-  const to = networkName(cfg, route.to.id);
-  const failed = entry.status === "failed";
-  const confirmed = Boolean(entry.sourceAt) || entry.status === "completed";
+/** The step after it, on the paid side: done once `arrived`, and under way once the first is in a block. */
+const arrivalStep = (entry, title, arrived, extra) =>
+  step("arrived", title, arrived ? "done" : entry.status !== "failed" && entry.sourceAt ? "now" : "todo", extra);
+
+/** The steps of a transfer that arrives by itself: sent, then on its way until it's there. */
+function sourceSteps(entry, route, cfg, { when }) {
   const arrived = entry.status === "completed";
   return [
-    sentStep(entry, networkName(cfg, route.from.id), route.mode === "migration" ? route.from.id : "dusk", time),
-    step("arrived", arrived ? `Arrived on ${to}` : `Arriving on ${to}`, arrived ? "done" : failed ? "todo" : confirmed ? "now" : "todo", {
-      at: entry.destinationAt ?? null,
-      atText: time(entry.destinationAt),
+    sentStep(entry, route, cfg, when),
+    arrivalStep(entry, `${arrived ? "Arrived" : "Arriving"} on ${networkName(cfg, route.to.id)}`, arrived, {
+      ...timed(entry.destinationAt, when),
       hash: entry.destinationHash ?? null,
-      network: route.to.kind === "dusk" ? "dusk" : route.to.id,
+      network: route.to.id,
     }),
   ];
 }
@@ -409,37 +382,22 @@ export const heldForAnother = (entry, route, owner) =>
   heldInEscrow(entry, route) && Boolean(owner) && Boolean(entry.recipientHash) && entry.recipientHash !== duskRecipientHash(owner);
 
 /**
- * A Hyperlane transfer's steps. To the EVM chain: sent, confirmed on Dusk,
- * then on its way by its message until it arrived there. To Dusk: sent on
- * the EVM chain, then on its way until Dusk's Mailbox delivered it, and,
- * where the route holds it for the account's claim, the claim.
+ * A Hyperlane transfer's steps. To the EVM chain, those of any transfer that
+ * arrives by itself; its message ID is under Details. To Dusk: sent on the
+ * EVM chain, then on its way until Dusk's Mailbox delivered it, and, where
+ * the route holds it for the account's claim, the claim.
  */
-function hyperlaneSteps(entry, route, cfg, { locale, now, timeZone, year }) {
-  const time = (ms) => (ms ? formatDateTime(ms, { locale, now, timeZone, year }) : "");
-  const from = networkName(cfg, route.from.id);
-  const to = networkName(cfg, route.to.id);
-  const failed = entry.status === "failed";
+function hyperlaneSteps(entry, route, cfg, options) {
+  if (route.from.id === "dusk") return sourceSteps(entry, route, cfg, options);
+  const { when } = options;
   const arrived = entry.status === "completed";
-  const confirmed = Boolean(entry.sourceAt) || arrived;
-  // Its message ID is under Details.
-  if (route.from.id === "dusk")
-    return [
-      sentStep(entry, from, "dusk", time),
-      step("arrived", arrived ? `Arrived on ${to}` : `Arriving on ${to}`, arrived ? "done" : failed ? "todo" : confirmed ? "now" : "todo", {
-        at: entry.destinationAt ?? null,
-        atText: time(entry.destinationAt),
-        hash: entry.destinationHash ?? null,
-        network: route.to.id,
-      }),
-    ];
   const held = entry.escrow === "held" || entry.escrow === "claimed";
   const claimed = entry.escrow === "claimed" || (held && arrived);
   const delivered = Boolean(entry.delivered) || arrived;
   const steps = [
-    sentStep(entry, from, route.from.id, time),
-    step("arrived", held ? "Delivered to Dusk" : delivered ? `Arrived on ${to}` : `Arriving on ${to}`, delivered ? "done" : failed ? "todo" : confirmed ? "now" : "todo", {
-      at: held ? entry.deliveredAt ?? null : entry.destinationAt ?? entry.deliveredAt ?? null,
-      atText: time(held ? entry.deliveredAt : entry.destinationAt ?? entry.deliveredAt),
+    sentStep(entry, route, cfg, when),
+    arrivalStep(entry, held ? "Delivered to Dusk" : `${delivered ? "Arrived" : "Arriving"} on ${networkName(cfg, route.to.id)}`, delivered, {
+      ...timed(held ? entry.deliveredAt : entry.destinationAt ?? entry.deliveredAt, when),
       detail: delivered && held && !claimed ? HELD_LINE : "",
       // The transaction Dusk's Mailbox delivered it in, once found.
       hash: entry.deliveryHash ?? null,
@@ -447,62 +405,45 @@ function hyperlaneSteps(entry, route, cfg, { locale, now, timeZone, year }) {
     }),
   ];
   // The first transfer to an account waits for its claim: said as soon as it's known.
-  if (held || (entry.firstToAccount && !delivered && !failed))
-    steps.push(
-      claimed
-        ? step("claim", "Claimed on Dusk", "done", { at: entry.claimAt ?? null, atText: time(entry.claimAt), hash: entry.claimHash ?? null, network: "dusk" })
-        : step("claim", "Claim on Dusk", !held ? "todo" : entry.pendingAction === "claim" ? "now" : "turn", {
-            // Ready: its button says so.
-            detail: !held ? HELD_LINE : entry.pendingAction === "claim" ? "Claim sent, waiting for Dusk" : "",
-            hash: entry.pendingHash ?? null,
-            network: "dusk",
-          }),
-    );
+  if (held) steps.push(claimed ? claimedStep(entry, when) : claimStep(entry, entry.pendingAction === "claim"));
+  else if (entry.firstToAccount && !delivered && entry.status !== "failed")
+    steps.push(step("claim", "Claim on Dusk", "todo", { detail: HELD_LINE, hash: entry.pendingHash ?? null, network: "dusk" }));
   return steps;
+}
+
+/** `amount` in what the route moves, or that alone: "1 EURd"; a migration its chain's own DUSK token, "1,000 ERC20 DUSK". */
+function movedText(route, amount) {
+  const { send: unit } = routeUnits(route);
+  if (amount === null) return unit;
+  return `${route.mode === "hyperlane" ? formatUnitsGrouped(amount, route.token.decimals) : formatLux(amount)} ${unit}`;
 }
 
 /**
  * What moves and where, as the receipt's title: "1 EURd · Dusk → Sepolia",
  * "1,000 ERC20 DUSK · Sepolia → Dusk". Its state is its status pill's.
  */
-function displayTitle(route, cfg, amount) {
-  const moved =
-    route.mode === "hyperlane"
-      ? amount === null ? route.token.symbol : formatToken(amount, route.token)
-      : route.mode === "migration"
-        ? `${amount === null ? "" : `${formatDusk(amount).replace(" DUSK", "")} `}${tokenName(route.from.id)}`
-        : amount === null ? "DUSK" : formatDusk(amount);
-  return `${moved} · ${networkName(cfg, route.from.id)} → ${networkName(cfg, route.to.id)}`;
-}
+const displayTitle = (route, cfg, amount) => `${movedText(route, amount)} · ${networkName(cfg, route.from.id)} → ${networkName(cfg, route.to.id)}`;
 
 /** A transfer's state in a sentence, for what's announced or notified as it ends: "1 EURd arrived on Sepolia". */
 function titleFor(entry, route, cfg, amount) {
   const from = networkName(cfg, route.from.id);
   const to = networkName(cfg, route.to.id);
-  if (route.mode === "hyperlane") {
-    const moved = amount === null ? route.token.symbol : formatToken(amount, route.token);
-    if (entry.status === "completed") return `${moved} arrived on ${to}`;
-    if (entry.status === "failed") return `${moved} didn't reach ${to}`;
-    if (entry.escrow === "held" && !entry.pendingAction) return `${moved} is ready to claim`;
-    return `Sending ${moved} to ${to}`;
+  const moved = movedText(route, amount);
+  const waits = !entry.pendingAction;
+  if (entry.status === "completed") {
+    // What arrived: DUSK on Dusk for a migration's token, and a payout less the bridge's fee.
+    const fee = route.mode === "service-transfer" && cfg.service ? BigInt(cfg.service.feeLux) : 0n;
+    const received = route.mode === "hyperlane" ? moved : amount === null ? "DUSK" : formatDusk(amount > fee ? amount - fee : 0n);
+    return `${received} arrived on ${to}`;
   }
-  const text = amount === null ? "DUSK" : formatDusk(amount);
-  const received =
-    route.mode === "service-transfer" && amount !== null && cfg.service
-      ? formatDusk(amount - BigInt(cfg.service.feeLux) > 0n ? amount - BigInt(cfg.service.feeLux) : 0n)
-      : text;
-  // A migration moves the chain's own DUSK token: "1,000 ERC20 DUSK".
-  const token = route.mode === "migration" ? `${amount === null ? "" : `${formatDusk(amount).replace(" DUSK", "")} `}${tokenName(route.from.id)}` : text;
-  if (entry.status === "completed") return `${received} arrived on ${to}`;
-  if (entry.status === "failed")
-    return route.mode === "duskevm-withdrawal" ? `The withdrawal failed on ${from}` : `${token} didn't reach ${to}`;
+  if (entry.status === "failed") return route.mode === "duskevm-withdrawal" ? `The withdrawal failed on ${from}` : `${moved} didn't reach ${to}`;
   if (route.mode === "duskevm-withdrawal") {
-    if (entry.stage === "ready_to_finalize" && !entry.pendingAction) return `${text} is ready to claim`;
-    if (entry.stage === "ready_to_prove" && !entry.pendingAction) return `Prove the withdrawal of ${text}`;
-    return `Moving ${text} from ${from} to ${to}`;
+    if (entry.stage === "ready_to_finalize" && waits) return `${moved} is ready to claim`;
+    if (entry.stage === "ready_to_prove" && waits) return `Prove the withdrawal of ${moved}`;
+    return `Moving ${moved} from ${from} to ${to}`;
   }
-  if (route.mode === "migration") return `Moving ${token} to ${to}`;
-  return `Sending ${text} to ${to}`;
+  if (heldInEscrow(entry, route) && waits) return `${moved} is ready to claim`;
+  return `${route.mode === "migration" ? "Moving" : "Sending"} ${moved} to ${to}`;
 }
 
 /**
@@ -533,7 +474,8 @@ export function transferView(entry, { account = "", cfg, locale, name = "", now 
   const forOther = status === "pending" && (sentToSomeoneElse(entry, route, owner) || heldForAnother({ ...entry, status }, route, owner));
   // How long the route takes on this network, as every page says it.
   const time = routeTime(route, cfg, { ...timing, now });
-  const options = { account, locale, name, now, time, timeZone, year };
+  const when = (ms) => (ms ? formatDateTime(ms, { locale, now, timeZone, year }) : "");
+  const options = { account, name, time, when };
   const built = withdrawal ? withdrawalSteps(entry, cfg, options) : hyperlane ? hyperlaneSteps({ ...entry, status }, route, cfg, options) : sourceSteps({ ...entry, status }, route, cfg, options);
   const steps = built.map(
     (item) => ({
@@ -555,12 +497,12 @@ export function transferView(entry, { account = "", cfg, locale, name = "", now 
       const change = proof ? clockChangeBetween(proof, timing.at, zone) : null;
       countdown = {
         at: timing.at,
-        atText: formatDateTime(timing.at, { locale, now, timeZone, year }),
+        atText: when(timing.at),
         clockNote: clockChangeNote(change, { now, timeZone: zone }),
         exact: timing.exact,
         left: durationWords(Math.max(0, (timing.at - now) / 1_000)),
         // "Claim from …", "Claim from about …", or, late, "Waiting for DuskEVM to settle this proof. …"
-        line: claimText(timing, (ms) => formatDateTime(ms, { locale, now, timeZone, year })),
+        line: claimText(timing, when),
         overdue: timing.overdue,
       };
     }

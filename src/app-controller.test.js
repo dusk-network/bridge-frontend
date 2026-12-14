@@ -853,15 +853,23 @@ const withdrawalReads = ({ exact = { gas: 138_439n, gasLimit: 166_127n, operator
   }),
 });
 
+/**
+ * Waits for `done`, two seconds at most. Preparing a Dusk call hashes its
+ * bytes via WebCrypto on Node's worker pool, so it waits on wall time rather
+ * than a fixed setImmediate count.
+ */
+async function until(done) {
+  const deadline = performance.now() + 2_000;
+  while (!done() && performance.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
+}
+
 /** Until the open review's request is built, where that's after it opens: Confirm takes no press before. */
 async function prepared(slots) {
-  // Preparing a Dusk call hashes its bytes via WebCrypto on Node's worker pool, so wait on wall time rather than a fixed setImmediate count.
   const ready = () =>
     slots.sheet.open &&
     /data-action="confirm"(?![^>]*disabled)/u.test(slots.sheet.innerHTML) &&
     !slots.sheet.innerHTML.includes("Preparing…");
-  const deadline = performance.now() + 2_000;
-  while (!ready() && performance.now() < deadline) await new Promise((resolve) => setImmediate(resolve));
+  await until(ready);
   assert.ok(ready(), "Expected an open review with Confirm enabled");
 }
 
@@ -1734,4 +1742,190 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
   await settle();
   assert.equal(wallet.closePreparedPopup.mock.callCount(), beforeClaimFail + 1);
   failEscrow = false;
+});
+
+// ---------------------------------------------------------------------------
+// What each route's Confirm sends and keeps, by the controller's table
+// ---------------------------------------------------------------------------
+
+const everyRoute = buildRoutes({ ...cfg, pausedRoutes: [] });
+const SEPOLIA = "0xaa36a7";
+const word = (value) => `0x${BigInt(value).toString(16).padStart(64, "0")}`;
+const MINED = { blockHash: `0x${"cd".repeat(32)}`, blockNumber: "0x10", logs: [], status: "0x1", transactionIndex: "0x0" };
+
+/** What the EVM wallet is asked for where the migration contract may take `wei`, and no more. */
+const approvalOf = (wei) => `0x095ea7b3${word(cfg.evmNetworks.ethereum.migrationContract).slice(2)}${word(wei).slice(2)}`.toLowerCase();
+
+/** Sepolia's RPC as the migration asks it: every call goes through and every transaction is mined, with `allowance` left. */
+function sepoliaRpc(t, allowance) {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_url, { body }) => {
+    const answer = ({ id, method, params }) => {
+      const result = {
+        eth_blockNumber: "0x10",
+        eth_call: () => (params[0].data.startsWith("0xdd62ed3e") ? word(allowance()) : word(1)),
+        eth_chainId: SEPOLIA,
+        eth_getTransactionReceipt: () => ({ ...MINED, transactionHash: params[0] }),
+      }[method];
+      return { id, jsonrpc: "2.0", result: (typeof result === "function" ? result() : result) ?? null };
+    };
+    const asked = JSON.parse(body);
+    return Response.json(Array.isArray(asked) ? asked.map(answer) : answer(asked));
+  };
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+}
+
+/** Hyperlane's routes as these pages read them, with what a test says otherwise. */
+const hyperlaneReads = (more = {}) => ({
+  allowance: async () => 10n ** 12n,
+  checkMailbox: async () => {},
+  checkRoute: async () => {},
+  dispatchFee: async () => 1_000_000n,
+  escrow: async (_hash, list) => (list ?? cfg.hyperlane.tokens).map((token) => ({ pending: 0n, registered: false, token })),
+  evm: async (method) => (method === "eth_call" ? word(1) : null),
+  evmState: async () => ({ balance: 10n ** 12n, deliveryFeeWei: 7n, gasCoinWei: 10n ** 18n, gasPriceWei: 1n }),
+  paused: async () => false,
+  tokenBalance: async () => 10n ** 12n,
+  transferCharge: async () => ({ native: 7n, token: 0n }),
+  transferGas: async () => 150_000n,
+  ...more,
+});
+
+/** Types 5 on the open card and opens its review. */
+async function reviewFive(t, { root }) {
+  await typeAmount(root, "5");
+  t.mock.timers.tick(500);
+  await settle();
+  await root.press({ action: "review" });
+}
+
+test("each route sends its own request, and keeps the transfer with its accounts, its hash and what its tracking starts from", async (t) => {
+  const evmReads = {
+    ...withdrawalReads(),
+    migrationGas: async () => ({ approve: 46_000n, migrate: 70_000n }),
+    migrationState: async () => ({ allowanceWei: 0n, balanceWei: 10n ** 21n, gasCoinWei: 10n ** 17n, gasPriceWei: 1_000_000_000n }),
+  };
+  sepoliaRpc(t, () => 0n);
+  const DUSK_HASH = "cd".repeat(32);
+  const EVM_HASH = `0x${"ab".repeat(32)}`;
+  const cases = {
+    "dusk-evm-to-dusk": { chainId: "0x2e9", kept: { destination: ACCOUNT, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM, stage: "submitted" }, sends: [cfg.duskEvm.predeploys.l2StandardBridge] },
+    "dusk-to-dusk-evm": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: ["contract_call depositETHToWithValue"] },
+    "dusk-to-ethereum": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: [`transfer ${cfg.service.account} ${EVM}`] },
+    "dusk-to-sepolia": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: ["contract_call transfer_remote"] },
+    // Approved first: the approval is kept with the migration it's for.
+    "ethereum-to-dusk": { chainId: SEPOLIA, first: approvalOf(5n * 10n ** 18n), kept: { approvalHash: EVM_HASH, destination: ACCOUNT, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.evmNetworks.ethereum.tokenContract, cfg.evmNetworks.ethereum.migrationContract] },
+    // The route has never paid this account: its first transfer waits for a claim.
+    "sepolia-to-dusk": { chainId: SEPOLIA, kept: { destination: ACCOUNT, firstToAccount: true, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.hyperlane.tokens.find((token) => token.native).evm.token] },
+  };
+  for (const [route, { chainId, first, kept, sends }] of Object.entries(cases)) {
+    const evm = evmWallet(t, EVM, { chainId });
+    const dusk = duskSender(ACCOUNT);
+    const network = { ...depositServices, evmReads, hyperlane: hyperlaneReads(), node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
+    const page = await openPage(t, `#/move/${route}`, [], { bridgeRoutes: everyRoute, clock: true, network, wallet: dusk.wallet });
+    await reviewFive(t, page);
+    for (const _ of chainId === SEPOLIA ? sends : [1]) {
+      await confirm(t, page);
+      for (let turn = 0; turn < 3; turn += 1) {
+        t.mock.timers.tick(4_000);
+        await settle();
+      }
+    }
+    await until(() => globalThis.location.hash.startsWith("#/transfer/"));
+    const asked = [...evm.sent.map(({ to }) => to), ...dusk.sent.map(({ fnName, kind, memo, to }) => [kind, fnName ?? `${to} ${memo}`].join(" "))];
+    assert.deepEqual(asked.map((each) => each.toLowerCase()), sends.map((each) => each.toLowerCase()), route);
+    if (first) assert.equal(evm.sent[0].data.toLowerCase(), first, route);
+    const [entry] = storedActivity();
+    const lower = (value) => JSON.parse(JSON.stringify(value).toLowerCase());
+    const fields = ["amountLux", "approvalHash", "destination", "firstToAccount", "hash", "parties", "routeId", "scanFrom", "sender", "sentHere", "stage"];
+    const has = Object.fromEntries(fields.filter((key) => entry?.[key] !== undefined && entry[key] !== null).map((key) => [key, entry[key]]));
+    assert.deepEqual(lower(has), lower({ amountLux: "5000000000", routeId: route, sentHere: true, ...kept }), route);
+    assert.equal(globalThis.location.hash, `#/transfer/${kept.hash}`, route);
+    t.mock.timers.reset();
+  }
+});
+
+test("a delivery fee that moved since the review is shown on it, and nothing goes to the EVM wallet until it's confirmed again", async (t) => {
+  const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
+  let native = 7n;
+  const network = { ...depositServices, hyperlane: hyperlaneReads({ transferCharge: async () => ({ native, token: 0n }) }) };
+  const page = await openPage(t, "#/move/sepolia-to-dusk", [], { clock: true, network });
+  await reviewFive(t, page);
+  native = 9n;
+  await confirm(t, page);
+  await prepared(page.slots);
+  assert.deepEqual(evm.sent, []);
+  assert.equal(page.slots.sheet.open, true);
+  assert.match(page.slots.sheet.innerHTML, /Bridge fee is now/u);
+  await confirm(t, page);
+  await until(() => !page.slots.sheet.open);
+  assert.deepEqual(evm.sent.map(({ value }) => value), ["0x9"]);
+  assert.equal(page.slots.sheet.open, false);
+});
+
+test("a revoke asks the EVM wallet for an approval of 0 from the account it was reviewed for, and for nothing once that switched", async (t) => {
+  for (const switches of [false, true]) {
+    const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
+    const state = () => ({ allowanceWei: evm.sent.length ? 0n : 10n ** 18n, balanceWei: 10n ** 21n, gasCoinWei: 10n ** 17n, gasPriceWei: 1_000_000_000n });
+    sepoliaRpc(t, () => state().allowanceWei);
+    const evmReads = { migrationGas: async () => ({ approve: 46_000n, migrate: 70_000n }), migrationState: async () => state(), revokeGas: async () => 46_000n };
+    const page = await openPage(t, "#/move/ethereum-to-dusk", [], { bridgeRoutes: everyRoute, clock: true, network: { ...services, evmReads } });
+    await settle();
+    await page.root.press({ action: "approval-revoke" });
+    assert.match(page.slots.sheet.innerHTML, /Revoke the approval|Revoke approval/u);
+    await prepared(page.slots);
+    t.mock.timers.tick(600);
+    if (switches) evm.hold("eth_accounts");
+    await page.root.press({ action: "confirm" });
+    if (switches) {
+      evm.switchTo("0x00000000000000000000000000000000000000e1");
+      evm.release();
+    }
+    for (let turn = 0; turn < 3; turn += 1) {
+      t.mock.timers.tick(4_000);
+      await settle();
+    }
+    const token = cfg.evmNetworks.ethereum.tokenContract.toLowerCase();
+    assert.deepEqual(evm.sent.map(({ data, from, to }) => [data, from, to].map((each) => each.toLowerCase())), switches ? [] : [[approvalOf(0n), EVM.toLowerCase(), token]]);
+    assert.equal(page.slots.sheet.open, false);
+    assert.equal(page.slots.main.innerHTML.includes("The approval is revoked."), !switches);
+    assert.deepEqual(storedActivity(), []);
+    t.mock.timers.reset();
+  }
+});
+
+test("a claim that would pay out another amount than reviewed is shown again, and sent only once that's confirmed", async (t) => {
+  const dusk = duskSender(ACCOUNT);
+  let pending = 50_000_000n;
+  const escrow = async (_hash, list) => (list ?? cfg.hyperlane.tokens).map((token) => ({ pending, registered: false, token }));
+  const network = { ...depositServices, hyperlane: hyperlaneReads({ escrow }), node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
+  const held = { ...HELD, destination: ACCOUNT, recipientHash: duskRecipientHash(ACCOUNT) };
+  const page = await openPage(t, `#/transfer/${held.hash}`, [held], { clock: true, network, wallet: dusk.wallet });
+  await page.root.press({ action: "escrow-claim", id: held.id });
+  await prepared(page.slots);
+  const shown = () => page.slots.sheet.innerHTML.replace(/<[^>]+>/gu, "");
+  assert.match(shown(), /Claim 50 USDd/u);
+  pending = 60_000_000n;
+  await confirm(t, page);
+  await prepared(page.slots);
+  assert.deepEqual(dusk.sent, []);
+  assert.match(shown(), /The bridge now holds 60 USDd for this account/u);
+  assert.match(shown(), /Claim 60 USDd/u);
+  await confirm(t, page);
+  await until(() => storedActivity()[0].pendingAction);
+  assert.deepEqual(dusk.sent.map(({ fnName }) => fnName), ["claim_pending"]);
+  const [entry] = storedActivity();
+  assert.deepEqual([entry.pendingAction, entry.pendingHash], ["claim", "cd".repeat(32)]);
+});
+
+test("a claim of a withdrawal another account proved isn't built for this one, and says which can", async (t) => {
+  const request = t.mock.fn(async () => assert.fail("built for an account that can't claim it"));
+  const proved = { ...WITHDRAWAL, proofAccount: OTHER, proofSubmitter: proofSubmitterFor(OTHER), proveHash: "ef".repeat(32), stage: "ready_to_finalize" };
+  const page = await openPage(t, `#/transfer/${proved.hash}`, [proved], { clock: true, network: { ...services, withdrawals: { request } } });
+  await page.root.press({ action: "withdrawal-finalize", id: proved.id });
+  assert.equal(request.mock.callCount(), 0);
+  assert.match(page.slots.sheet.innerHTML, /Only that account can claim/u);
+  assert.doesNotMatch(page.slots.sheet.innerHTML, /data-action="confirm"(?![^>]*disabled)/u);
 });

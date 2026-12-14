@@ -4,13 +4,11 @@ import { duskToLux } from "./amount.js";
 import { config } from "./config.js";
 import { ensureDuskConnected } from "./dusk-wallet.js";
 import { ensureEvmChain, getEvmClients, reviewedEvmAccount } from "./evm-wallet.js";
+import { WEI_PER_LUX } from "./format.js";
 import { normalizeDuskAddress } from "./validation.js";
 
 /** Why a withdrawal didn't go out: its fee wasn't worked out for it. */
 export const NO_FEE = "The network fee couldn't be worked out for this withdrawal, so nothing was sent.";
-
-/** DuskEVM counts 18 decimals; Dusk holds whole Lux (9). */
-export const WEI_PER_LUX = 1_000_000_000n;
 
 /**
  * A withdrawal amount in wei, refusing anything finer than one Lux: Dusk

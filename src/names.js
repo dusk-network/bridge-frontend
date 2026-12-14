@@ -37,6 +37,12 @@ export const routeUnits = (route) =>
 /** The name of a network by id: "dusk", "dusk-evm", "ethereum" or "bsc". */
 export const networkName = (cfg, id) => networkNames(cfg)[id] ?? String(id);
 
+/** A network's explorer, its address without a last slash, or "" where it has none. */
+export function explorerOf(cfg, network) {
+  const url = network === "dusk" ? cfg.dusk.explorerUrl : network === "dusk-evm" ? cfg.duskEvm.explorerUrl : cfg.evmNetworks[network]?.explorerUrl;
+  return String(url ?? "").replace(/\/+$/u, "");
+}
+
 /**
  * The chain an EVM wallet is on, by its chain ID: this network's own name for
  * it, or else what a Dusk network's file calls it, as "Ethereum" for chain 1

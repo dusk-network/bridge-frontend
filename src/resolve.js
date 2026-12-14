@@ -7,6 +7,7 @@
 import { parseWithdrawalReceipt } from "@dusk-network/app-core/duskevm-withdrawals";
 import { BRIDGE_FUNCTIONS } from "@dusk-network/networks/duskevm";
 
+import { memoText } from "./dusk-node.js";
 import { canonicalHash } from "./permalink.js";
 import { networkName } from "./names.js";
 
@@ -17,18 +18,6 @@ const lower = (value) => String(value ?? "").toLowerCase();
 const EVM_TX_HASH = /^0x[0-9a-f]{64}$/iu;
 /** `transferRemote(uint32,bytes32,uint256)`'s selector, the call a Hyperlane token sends to Dusk with. */
 const TRANSFER_REMOTE = "0x81b4e8b4";
-
-function memoText(hex) {
-  try {
-    const value = String(hex ?? "");
-    if (!value || value.length % 2) return "";
-    return new TextDecoder("utf-8", { fatal: true })
-      .decode(Uint8Array.from(value.match(/../gu), (byte) => Number.parseInt(byte, 16)))
-      .trim();
-  } catch {
-    return "";
-  }
-}
 
 /**
  * `{ routeId, hash }` for a bridge transfer, `{ message }` for a transaction
@@ -69,7 +58,7 @@ export async function resolveTransfer(input, { cfg, node, rpc }) {
     if (cfg.service && tx.json?.receiver === cfg.service.account)
       return { hash: bare, routeId: `dusk-to-${cfg.service.network}` };
     // A migration's payout names the migration in its memo.
-    const memo = memoText(tx.memo);
+    const memo = memoText(tx.memo).trim();
     if (EVM_TX_HASH.test(memo)) {
       const migration = await onEvm(memo.toLowerCase(), { migrationsOnly: true });
       if (migration?.routeId) return migration;

@@ -11,6 +11,8 @@ import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/networks/duske
 import { observeDepositStatus } from "@dusk/evm-sdk";
 import { decodeFunctionData, toHex } from "viem";
 
+import { memoText } from "./dusk-node.js";
+import { WEI_PER_LUX } from "./format.js";
 import { createHyperlaneTracking } from "./hyperlane-tracking.js";
 import { MIGRATION_ABI } from "./legacy-migration.js";
 import { networkName } from "./names.js";
@@ -23,8 +25,6 @@ export const STATUS_WORDS = Object.freeze({
   failed: "Failed",
   pending: "In progress",
 });
-
-const WEI_PER_LUX = 1_000_000_000n;
 
 /** Why a transfer to the bridge account pays nothing out. */
 export const NO_PAYOUT = Object.freeze({
@@ -98,19 +98,6 @@ function outcome(arrival, patch, waiting, unsure = waiting, late = unsure) {
   if (arrival.reason === "error") throw new Error(arrival.error);
   if (arrival.reason === "no-payout") return failed(NO_PAYOUT[arrival.problem], { ...patch, ...PAID_NOTHING });
   return pending(arrival.reason === "unsure" ? unsure : arrival.reason === "late" ? late : waiting, { ...patch, scan: arrival.scan });
-}
-
-function memoText(hex) {
-  if (!hex) return "";
-  try {
-    const value = String(hex).replace(/^0x/iu, "");
-    const bytes = Uint8Array.from(value.match(/../gu) ?? [], (byte) =>
-      Number.parseInt(byte, 16),
-    );
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return "";
-  }
 }
 
 /**

@@ -1,7 +1,8 @@
 import { erc20Abi } from "@dusk/evm-sdk";
-import { createPublicClient, formatUnits, http, parseAbi, parseUnits } from "viem";
+import { createPublicClient, http, parseAbi, parseUnits } from "viem";
 
 import { ensureEvmChain, getEvmClients, reviewedEvmAccount } from "./evm-wallet.js";
+import { WEI_PER_LUX } from "./format.js";
 import { normalizeDuskAddress, normalizeEvmAddress } from "./validation.js";
 
 /** The migration contracts' one function, the same on Ethereum and BNB Smart Chain. */
@@ -9,9 +10,9 @@ export const MIGRATION_ABI = parseAbi(["function migrate(uint256 amount, string 
 
 export function parseMigrationAmount(amount) {
   const value = parseUnits(String(amount).trim(), 18);
-  if (value < 1_000_000_000n)
+  if (value < WEI_PER_LUX)
     throw new Error("The migration minimum is 0.000000001 DUSK.");
-  if (value % 1_000_000_000n !== 0n) {
+  if (value % WEI_PER_LUX !== 0n) {
     throw new Error(
       "Use at most 9 decimal places; smaller fractions are rounded down by the migration contract.",
     );
@@ -19,41 +20,36 @@ export function parseMigrationAmount(amount) {
   return value;
 }
 
-export function assertMigrationBalance(balance, amount) {
-  const value = parseMigrationAmount(amount);
-  if (BigInt(balance) < value)
-    throw new Error(
-      `Insufficient DUSK token balance: ${formatUnits(balance, 18)} available, ${formatUnits(value, 18)} required.`,
-    );
-  return value;
+/**
+ * Sends `call` from `account`, the EVM account it was reviewed for, or sends
+ * nothing: simulated first, then the account asked of the wallet again.
+ * `beforeSend`, as each request here takes it, runs right before the wallet
+ * is asked, after every wait on the way, with the account that will sign, and
+ * sends nothing where it throws.
+ */
+async function send({ publicClient, walletClient }, call, { account: reviewed, beforeSend = () => {} } = {}) {
+  const { request } = await publicClient.simulateContract({ account: reviewed, ...call });
+  const account = await reviewedEvmAccount(reviewed);
+  beforeSend({ account });
+  return walletClient.writeContract({ ...request, account });
 }
+
+/** The migration contract's approval of exactly `value`: none where it's 0. */
+const approval = (network, value) => ({ abi: erc20Abi, address: network.tokenContract, args: [network.migrationContract, value], functionName: "approve" });
 
 /** An approval cancelled in the wallet once it was sent: nothing was approved. */
 export const APPROVAL_CANCELLED = "You cancelled the approval in your wallet. Nothing moved.";
 
 /**
- * Approves exactly `amount` from `account`, the EVM account it was reviewed
- * for, or sends nothing. Its hash is the transaction mined: the one the wallet
- * sent, or the one it sent in its place when sped up. `beforeSend`, as each
- * request here takes it, runs right before the wallet is asked, after every
- * wait on the way, with the account that will sign, and sends nothing where
- * it throws.
+ * Approves exactly `amount` as it was reviewed (`send`). Its hash is the
+ * transaction mined: the one the wallet sent, or the one it sent in its place
+ * when sped up.
  */
-export async function approveMigration(network, amount, { account: reviewed, beforeSend = () => {} } = {}) {
+export async function approveMigration(network, amount, reviewed) {
   await ensureEvmChain(network);
-  const { publicClient, walletClient } = getEvmClients(network);
-  const value = parseMigrationAmount(amount);
-  const { request } = await publicClient.simulateContract({
-    account: reviewed,
-    abi: erc20Abi,
-    address: network.tokenContract,
-    functionName: "approve",
-    args: [network.migrationContract, value],
-  });
-  const account = await reviewedEvmAccount(reviewed);
-  beforeSend({ account });
-  const hash = await walletClient.writeContract({ ...request, account });
-  const { receipt, replaced } = await mined(publicClient, hash);
+  const clients = getEvmClients(network);
+  const hash = await send(clients, approval(network, parseMigrationAmount(amount)), reviewed);
+  const { receipt, replaced } = await mined(clients.publicClient, hash);
   if (replaced === "cancelled") throw new Error(APPROVAL_CANCELLED);
   if (receipt.status !== "success" || (replaced && replaced !== "repriced"))
     throw new Error("The approval transaction failed.");
@@ -84,35 +80,26 @@ async function mined(publicClient, hash) {
 }
 
 /**
- * Takes back what the migration contract may take from `account`, the EVM
- * account it was reviewed for: an approval of 0, once it's in a block. With
+ * Takes back what the migration contract may take from `reviewed.account`, as
+ * it was reviewed (`send`): an approval of 0, once it's in a block. With
  * nothing approved on the chain any more, the wallet is asked for nothing.
  * It's revoked only once the chain says so: a revoke the wallet cancelled or
  * replaced after sending it leaves the approval standing.
  */
-export async function revokeMigration(network, { account: reviewed, beforeSend = () => {} } = {}) {
+export async function revokeMigration(network, reviewed = {}) {
   await ensureEvmChain(network);
-  const { publicClient, walletClient } = getEvmClients(network);
+  const clients = getEvmClients(network);
   const approved = (blockNumber) =>
-    publicClient.readContract({
+    clients.publicClient.readContract({
       abi: erc20Abi,
       address: network.tokenContract,
-      args: [reviewed, network.migrationContract],
+      args: [reviewed.account, network.migrationContract],
       blockNumber,
       functionName: "allowance",
     });
   if ((await approved()) === 0n) return null;
-  const { request } = await publicClient.simulateContract({
-    account: reviewed,
-    abi: erc20Abi,
-    address: network.tokenContract,
-    functionName: "approve",
-    args: [network.migrationContract, 0n],
-  });
-  const account = await reviewedEvmAccount(reviewed);
-  beforeSend({ account });
-  const hash = await walletClient.writeContract({ ...request, account });
-  const { receipt, replaced } = await mined(publicClient, hash);
+  const hash = await send(clients, approval(network, 0n), reviewed);
+  const { receipt, replaced } = await mined(clients.publicClient, hash);
   // As of the block it was mined in, whatever the wallet sent in its place.
   if (receipt.status !== "success" || (await approved(receipt.blockNumber)) !== 0n)
     throw new Error(replaced === "cancelled" ? REVOKE_CANCELLED : NOT_REVOKED);
@@ -131,23 +118,18 @@ export async function minedAs(network, hash) {
 }
 
 /**
- * Migrates `amount` to `duskAccount` from `account`, the EVM account it was
- * reviewed for, or sends nothing. Its hash is the one the wallet sent: until
- * it's mined (`minedAs`), the wallet can speed it up under another.
+ * Migrates `amount` to `duskAccount` as it was reviewed (`send`). Its hash is
+ * the one the wallet sent: until it's mined (`minedAs`), the wallet can speed
+ * it up under another.
  */
-export async function submitMigration(network, amount, duskAccount, { account: reviewed, beforeSend = () => {} } = {}) {
+export async function submitMigration(network, amount, duskAccount, reviewed) {
   await ensureEvmChain(network);
-  const { publicClient, walletClient } = getEvmClients(network);
-  const value = parseMigrationAmount(amount);
-  const recipient = normalizeDuskAddress(duskAccount);
-  const { request } = await publicClient.simulateContract({
-    account: reviewed,
+  const clients = getEvmClients(network);
+  const call = {
     abi: MIGRATION_ABI,
     address: normalizeEvmAddress(network.migrationContract),
+    args: [parseMigrationAmount(amount), normalizeDuskAddress(duskAccount)],
     functionName: "migrate",
-    args: [value, recipient],
-  });
-  const account = await reviewedEvmAccount(reviewed);
-  beforeSend({ account });
-  return walletClient.writeContract({ ...request, account });
+  };
+  return send(clients, call, reviewed);
 }

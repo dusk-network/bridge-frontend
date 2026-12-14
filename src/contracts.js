@@ -7,18 +7,15 @@ import { formatContractId } from "@dusk-network/networks/format";
 
 import { buildRoutes } from "./bridge-routes.js";
 import { evmChains } from "./config.js";
-import { bridgeTasks, networkNames, tokenName } from "./names.js";
-
-const trim = (url) => String(url ?? "").replace(/\/+$/u, "");
+import { bridgeTasks, explorerOf, networkNames, tokenName } from "./names.js";
 
 /** An address's page on its explorer, or null when there is none. */
 export function explorerAddressUrl(cfg, network, address) {
   if (!address) return null;
-  if (network === "dusk")
-    // The Dusk explorer has pages for accounts, not for contracts.
-    return /^[1-9A-HJ-NP-Za-km-z]{60,}$/u.test(address) ? `${trim(cfg.dusk.explorerUrl)}/accounts/?key=${address}` : null;
-  const explorer = network === "dusk-evm" ? cfg.duskEvm.explorerUrl : cfg.evmNetworks[network]?.explorerUrl;
-  return explorer ? `${trim(explorer)}/address/${address}` : null;
+  const explorer = explorerOf(cfg, network);
+  // The Dusk explorer has pages for accounts, not for contracts.
+  if (network === "dusk") return /^[1-9A-HJ-NP-Za-km-z]{60,}$/u.test(address) ? `${explorer}/accounts/?key=${address}` : null;
+  return explorer ? `${explorer}/address/${address}` : null;
 }
 
 const row = (cfg, network, label, value, note = "") => ({
@@ -43,18 +40,17 @@ const contractRow = (label, id, note = "") => ({ href: null, label, network: "du
  */
 export function contractGroups(cfg) {
   const names = networkNames(cfg);
-  const groups = [];
-
-  const networks = [{ label: names.dusk, value: cfg.dusk.chainId }];
-  networks.push(
+  const routes = buildRoutes(cfg);
+  const networks = [
+    { label: names.dusk, value: cfg.dusk.chainId },
     cfg.duskEvm.enabled
       ? { label: names["dusk-evm"], value: `chain ${cfg.duskEvm.chainId}` }
       : { label: names["dusk-evm"], muted: true, value: "not live yet" },
-  );
-  for (const id of evmChains(cfg)) networks.push({ label: names[id], value: `chain ${cfg.evmNetworks[id].chainId}` });
-  groups.push({ id: "networks", rows: networks, title: "Networks" });
+    ...evmChains(cfg).map((id) => ({ label: names[id], value: `chain ${cfg.evmNetworks[id].chainId}` })),
+  ];
+  const groups = [{ id: "networks", rows: networks, title: "Networks" }];
 
-  for (const task of bridgeTasks(cfg, buildRoutes(cfg))) {
+  for (const task of bridgeTasks(cfg, routes)) {
     // Hyperlane's routes to the same chain have a group of their own.
     const own = task.routes.filter((route) => route.mode !== "hyperlane");
     if (task.id === "duskevm" || !own.length) continue;
@@ -117,10 +113,9 @@ export function contractGroups(cfg) {
       row(cfg, network, `${token.symbol} on ${chain}`, token.evm.token, "Mints what comes from Dusk, and burns what goes back."),
     ]);
     rows.push(contractRow("Mailbox on Dusk", dusk.mailbox), contractRow("Gas paymaster", dusk.igp, "Takes the bridge fee for what's sent from Dusk."), row(cfg, network, `Mailbox on ${chain}`, evm.mailbox));
-    const routes = buildRoutes(cfg).filter((route) => route.mode === "hyperlane");
     groups.push({
       id: "hyperlane",
-      paused: routes.every((route) => route.paused),
+      paused: routes.filter((route) => route.mode === "hyperlane").every((route) => route.paused),
       rows,
       title: `${names.dusk} ↔ ${chain} (Hyperlane)`,
     });

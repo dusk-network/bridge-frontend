@@ -55,10 +55,10 @@ export const explorerLink = (href, label) =>
     ? `<a class="icon-btn" href="${html(href)}" target="_blank" rel="noreferrer" aria-label="${html(label)} (opens in a new tab)" title="Open in explorer">${icon("ext")}</a>`
     : "";
 
-/** A full address or hash: wrapped monospace, copy, explorer. */
-export function fullValue({ explorer, label, value }) {
+/** A full address or hash: wrapped monospace, copy, explorer. `copy` names it on its copy button where `label` doesn't fit. */
+export function fullValue({ copy, explorer, label, value }) {
   if (!value) return "";
-  return `<span class="fullval"><code class="mono">${html(value)}</code><span class="full-actions">${copyButton(value, label)}${explorerLink(explorer, `${label} in the explorer`)}</span></span>`;
+  return `<span class="fullval"><code class="mono">${html(value)}</code><span class="full-actions">${copyButton(value, copy ?? label)}${explorerLink(explorer, `${label} in the explorer`)}</span></span>`;
 }
 
 const statusPill = (status, word) =>
@@ -376,26 +376,12 @@ export function cardPage(vm) {
 // Review sheet
 // ---------------------------------------------------------------------------
 
-// The top of a wallet's window: its title, the amount, to whom, its small
-// print and its tag. A cost ("Costs up to 0.051 DUSK") takes its own line,
-// then what it's for ("for a 1,008 DUSK withdrawal that pays …").
-function walletHead(head) {
-  const amount = head.amount ? `${head.lead ? `${html(head.lead)} ` : ""}<span class="num">${wholeNumbers(head.amount, ".wlhd")}</span>` : "";
-  const to = head.to
-    ? `${html(head.prefix ?? "to")} <code class="mono" title="${html(head.toFull ?? head.to)}">${html(head.to)}</code>${head.where ? ` ${html(head.where)}` : ""}`
-    : "";
-  const lines = (head.prefix ? [amount, to] : [[amount, to].filter(Boolean).join(" ")]).filter(Boolean);
-  return `<div class="wlhd"><div class="wlt">${html(head.title)}</div>${lines.map((line) => `<div class="wlto">${line}</div>`).join("")}${head.sub ? `<div class="wlto">${html(head.sub)}</div>` : ""}${head.tag ? `<span class="tag">${icon("check")}${html(head.tag)}</span>` : ""}</div>`;
-}
-
 /**
- * What a wallet's window will show, line by line, in its order and words:
- * under the review's Details, so in one list, what the window folds last.
+ * What else a wallet's window will show, line by line, in its order and
+ * words: under the review's Details, so in one list, what the window folds
+ * under its own (the function, the hash) last.
  */
-export function walletLines(lines, cfgLinks) {
-  const head = lines.find((line) => line.kind === "head");
-  // What everyone sees, under the window's head and before its fee, as the window says it.
-  const visible = lines.find((line) => line.kind === "visible");
+function walletLines(lines, cfgLinks) {
   const row = (line) => {
     const text = `<span class="${line.mono ? "mono wrap" : "num"}"${line.full ? ` title="${html(line.full)}"` : ""}>${line.mono ? html(line.value) : wholeNumbers(line.value, ".wl dd")}</span>`;
     // A contract by its network's name reads "DuskEVM bridge · 2257e5…a1b31d", the "·" kept with its ID.
@@ -408,9 +394,7 @@ export function walletLines(lines, cfgLinks) {
           : text;
     return `<div class="wl${line.gap ? " gap" : ""}"><dt>${html(line.label)}</dt><dd>${value}${line.note ? `<span class="wl-note">${html(line.note)}</span>` : ""}</dd></div>`;
   };
-  // What the window folds under its own Details (the function, the hash, the site's words) comes last.
-  const ordered = [...lines.filter((line) => !line.kind && !line.fold), ...lines.filter((line) => line.fold)];
-  return `${head ? walletHead(head) : ""}${visible ? `<p class="note wl-visible">${icon("eye")}<span>${html(visible.text)}</span></p>` : ""}<dl class="wls">${ordered.map(row).join("")}</dl>`;
+  return `<dl class="wls">${[...lines.filter((line) => !line.fold), ...lines.filter((line) => line.fold)].map(row).join("")}</dl>`;
 }
 
 // Before what it costs: it pays another account than the connected one, or a contract.
@@ -483,16 +467,11 @@ const sameKey = (value) => {
   return /^(?:0x)?[0-9a-f]{40,64}$/iu.test(text) ? text.toLowerCase().replace(/^0x/u, "") : text;
 };
 
-// Window lines the review says itself or the screen implies: the network (the badge and From say it), the fee and the total, the change,
-// and the site's own words for the transfer, which are the review's.
-const IMPLIED_LINES = new Set(["Estimated change", "From the site, not checked by the wallet", "Network", "Network fee", "Total"]);
-
 /**
  * What a review keeps for reference: the fees' split (`split`), what else
  * the step's wallet window will show (`lines`), and a call that window can't
  * read, to check against it (`call`). Nothing the review says already: its
- * amounts, its accounts and spender, its rows. And nothing twice: the
- * window's head and fee lines restate them.
+ * amounts, its accounts and spender, its rows.
  */
 function reviewReference(vm, step, rows) {
   const said = new Set();
@@ -507,7 +486,7 @@ function reviewReference(vm, step, rows) {
   const ready = Boolean(step?.ready);
   return {
     call: ready && step.call?.length ? step.call.filter((row) => fresh(row.full, row.value)) : [],
-    lines: ready && step.lines?.length && !step.call?.length ? step.lines.filter((line) => !line.kind && !IMPLIED_LINES.has(line.label) && fresh(line.address, line.full, line.value)) : [],
+    lines: ready && step.lines?.length && !step.call?.length ? step.lines.filter((line) => fresh(line.address, line.full, line.value)) : [],
     split: rows.split,
   };
 }

@@ -7,7 +7,7 @@
 // dusk-network/hyperlane-dusk sends the same).
 
 import { decodeBase58, isAccount } from "@dusk-network/networks/account";
-import { getAddress, isAddress, keccak256, parseAbi, zeroAddress } from "viem";
+import { bytesToHex, getAddress, isAddress, keccak256, parseAbi, zeroAddress } from "viem";
 import { sepolia } from "viem/chains";
 
 import testnetBook from "./hyperlane-testnet.json" with { type: "json" };
@@ -137,15 +137,6 @@ export function hyperlaneConfig(profile, { evmNetworks = {}, wanted = null } = {
   });
 }
 
-/** The token a Hyperlane route moves, by its route ID, with which way it goes. */
-export function hyperlaneToken(hyperlane, routeId) {
-  for (const token of hyperlane?.tokens ?? []) {
-    if (token.routes.out === routeId) return { direction: "out", token };
-    if (token.routes.in === routeId) return { direction: "in", token };
-  }
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // Bytes
 // ---------------------------------------------------------------------------
@@ -203,12 +194,12 @@ export function readTransferRemoteArgs(bytes) {
   if (data.length !== 48) return null;
   const recipient32 = data.slice(0, 32);
   const padded = recipient32.slice(0, 12).every((byte) => byte === 0);
-  const tail = `0x${Array.from(recipient32.slice(12), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const tail = bytesToHex(recipient32.slice(12));
   return {
     amount: readLe(data, 40, 8),
     destination: Number(readLe(data, 32, 4)),
     recipient: padded && tail !== zeroAddress ? getAddress(tail) : null,
-    recipient32: `0x${Array.from(recipient32, (byte) => byte.toString(16).padStart(2, "0")).join("")}`,
+    recipient32: bytesToHex(recipient32),
   };
 }
 
