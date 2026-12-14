@@ -12,8 +12,8 @@ import {
   checkEvmRecipient,
   settledEvmRecipient,
 } from "./recipient.js";
+import { ACCOUNT } from "./test-helpers/kit.js";
 
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 // Sam's typed address: 0x and 40 hex characters, with capitals off its checksum.
 const MIXED = "0x5a3D8e1B7c2f4A6b9E0d1C3f5a7B9c2D4e6F8a01";
 

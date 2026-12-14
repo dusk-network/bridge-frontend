@@ -4,16 +4,10 @@ import test from "node:test";
 import { networks, routes as networkRoutes } from "@dusk-network/networks";
 
 import { buildRoutes, deployedNetwork } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
+import { DUSKEVM } from "./test-helpers/kit.js";
+import { profile } from "./test-helpers/profiles.js";
 
-globalThis.__DUSK_BRIDGE_CONFIG__ = {
-  VITE_BRIDGE_PROFILE: "testnet",
-  VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID: "33".repeat(32),
-  VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID: "11".repeat(32),
-  VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "22".repeat(32),
-};
-const routes = buildRoutes(loadConfig());
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
+const routes = buildRoutes(profile("testnet", DUSKEVM));
 
 test("the supported routes are unique and cross a Dusk/EVM boundary", () => {
   assert.equal(new Set(routes.map(({ id }) => id)).size, routes.length);

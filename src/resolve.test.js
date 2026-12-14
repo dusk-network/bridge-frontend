@@ -8,6 +8,7 @@ import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi } 
 
 import { loadConfig } from "./config.js";
 import { resolveTransfer } from "./resolve.js";
+import { ACCOUNT } from "./test-helpers/kit.js";
 
 globalThis.__DUSK_BRIDGE_CONFIG__ = {
   VITE_BRIDGE_PROFILE: "testnet",
@@ -28,7 +29,6 @@ const MESSENGER = "0x4200000000000000000000000000000000000007";
 // Dusk's messenger and bridge, as DuskEVM testnet's withdrawals reach them.
 const { l1_cross_domain_messenger: L1_MESSENGER, l1_standard_bridge: L1_BRIDGE } = networks.testnet.duskEvm.contracts;
 const USER = "0xeb9ea22334e679cdbc669cf9ad2d713b559708b1";
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const TX = `0x${"57".repeat(32)}`;
 
 /** A receipt whose one MessagePassed event carries `message`, relayed from the L2 bridge to `target`. */

@@ -1,23 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildRoutes } from "./bridge-routes.js";
 import { createClaimWatch } from "./claim-watch.js";
-import { loadConfig } from "./config.js";
 import { duskRecipientHash } from "./hyperlane.js";
 import { NOTHING_TO_CLAIM } from "./hyperlane-requests.js";
 import { claimKey, evmReviewParts, heldFor, recheckClaim } from "./hyperlane-review.js";
 import { amountsIn, byLabel, exactly, textOf } from "./pages.fixtures.js";
-
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
-const byId = Object.fromEntries(buildRoutes(cfg).map((route) => [route.id, route]));
-const T = Object.fromEntries(cfg.hyperlane.tokens.map((token) => [token.symbol, token]));
-
-const ACCOUNT = "xGX8tZ9zvamEVKM9vb8GeUQ3xihLd7fQP4w3RSZMD1R61YasXZsgRYRmjStAePvqd4ykZ3mGQhk76e4rvRQ35U2fdS1NGJEvxzKYjB8fD9zShiYphcMmgL6LowdnTzQjkw9";
-const OTHER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-const EVM = "0x8A51d0619286d937699D85c1a2c88D67A5a1B75d";
+import { ACCOUNT as OTHER, LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM } from "./test-helpers/kit.js";
+import { T, byId, cfg } from "./test-helpers/profiles.js";
 
 test("a transfer back to Dusk is reviewed at one delivery fee: its rows, its check of the coin for the fees and its wallet lines", () => {
   const route = byId["sepolia-to-dusk-eurd"];

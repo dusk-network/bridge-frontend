@@ -25,6 +25,7 @@ import { proofSubmitterFor } from "./services.js";
 import { NO_PAYOUT } from "./tracking.js";
 import { receiptPage, transferRow } from "./views.js";
 import { NOT_A_DUSK_WITHDRAWAL } from "./withdrawals.js";
+import { ACCOUNT } from "./test-helpers/kit.js";
 
 const cfg = {
   dusk: { explorerUrl: "https://explorer.testnet.dusk.network/" },
@@ -41,7 +42,6 @@ const service = { from: { id: "dusk", kind: "dusk" }, id: "dusk-to-ethereum", mo
 const migration = { from: { id: "ethereum", kind: "evm" }, id: "ethereum-to-dusk", mode: "migration", signer: "evm", to: { id: "dusk", kind: "dusk" } };
 const DUSK_HASH = "ce".repeat(32);
 const L2_HASH = `0x${"34".repeat(32)}`;
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const EVM = "0x3E5B8223e638CB414BEF8CF95393460cA1C3a11d";
 const AMS = "Europe/Amsterdam";
 // Times on a 24-hour clock, as an English or Dutch viewer sees them.

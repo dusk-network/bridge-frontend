@@ -8,20 +8,9 @@ import { buildQuote } from "./quote.js";
 import { DURATION, exactly } from "./pages.fixtures.js";
 import { arrivalDue, measuredSeconds, routeTime, routeTimeText } from "./route-times.js";
 import { transferView } from "./transfer-view.js";
+import { DUSKEVM } from "./test-helpers/kit.js";
+import { profile } from "./test-helpers/profiles.js";
 
-const DUSKEVM = {
-  VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID: "33".repeat(32),
-  VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID: "11".repeat(32),
-  VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "22".repeat(32),
-};
-function profile(name, extra = {}) {
-  globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: name, ...extra };
-  try {
-    return loadConfig();
-  } finally {
-    delete globalThis.__DUSK_BRIDGE_CONFIG__;
-  }
-}
 const testnet = profile("testnet", DUSKEVM);
 const mainnet = profile("mainnet");
 const routes = (cfg) => buildRoutes(cfg);

@@ -3,8 +3,8 @@ import test from "node:test";
 
 import { decode, exactly, textOf } from "./pages.fixtures.js";
 import { duskSheet, header } from "./views.js";
+import { ACCOUNT } from "./test-helpers/kit.js";
 
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 // Each button's action, as the page's handler reads it, beside what the button shows.
 const buttonsOf = (fragment) => Object.fromEntries([...fragment.matchAll(/<button\b[^>]*\bdata-action="([^"]+)"[^>]*>([\s\S]*?)<\/button>/gu)].map(([, action, shown]) => [decode(action), textOf(shown)]));
 

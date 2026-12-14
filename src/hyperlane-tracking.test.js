@@ -1,21 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { duskRecipientHash } from "./hyperlane.js";
 import { NOT_A_TRANSFER, deliveryLinkDue } from "./hyperlane-tracking.js";
 import { createTracking } from "./tracking.js";
-
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
-const byId = Object.fromEntries(buildRoutes(cfg).map((route) => [route.id, route]));
-const T = Object.fromEntries(cfg.hyperlane.tokens.map((token) => [token.symbol, token]));
+import { LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM } from "./test-helpers/kit.js";
+import { T, byId, cfg } from "./test-helpers/profiles.js";
 
 const NOW = Date.parse("2026-11-18T09:20:00Z");
-const ACCOUNT = "xGX8tZ9zvamEVKM9vb8GeUQ3xihLd7fQP4w3RSZMD1R61YasXZsgRYRmjStAePvqd4ykZ3mGQhk76e4rvRQ35U2fdS1NGJEvxzKYjB8fD9zShiYphcMmgL6LowdnTzQjkw9";
-const EVM = "0x8A51d0619286d937699D85c1a2c88D67A5a1B75d";
 // Live transaction 86123720…: 95.085867 EURd to Sepolia, and its message.
 const OUT_HASH = "86123720ef95abd0bc11583123b1c8f633195188fca0f1df985d1084a99b383f";
 const OUT_ID = "0xed2cb1330bb4746d16af2e23b0d68272a74c890459bd4702352de0b294d1213b";

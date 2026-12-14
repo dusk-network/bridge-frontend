@@ -6,6 +6,7 @@ import { decodeFunctionData, encodeAbiParameters, parseAbi } from "viem";
 
 import { loadConfig } from "./config.js";
 import { GAS_PRICE_ORACLE, createEvmReads } from "./evm-reads.js";
+import { ACCOUNT } from "./test-helpers/kit.js";
 
 // Testnet's site, with its settings from deployments.json.
 globalThis.__DUSK_BRIDGE_CONFIG__ = JSON.parse(readFileSync(new URL("../deployments.json", import.meta.url), "utf8"))["https://bridge.testnet.dusk.network/"];
@@ -13,7 +14,6 @@ const cfg = loadConfig();
 delete globalThis.__DUSK_BRIDGE_CONFIG__;
 
 const ORACLE = parseAbi(["function getL1FeeUpperBound(uint256) view returns (uint256)", "function getOperatorFee(uint256) view returns (uint256)"]);
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const EVM = "0x75685f9D88749B583732B40d56fe007cD404b72D";
 const word = (value) => encodeAbiParameters([{ type: "uint256" }], [value]);
 

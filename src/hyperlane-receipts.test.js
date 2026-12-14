@@ -1,28 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { duskRecipientHash } from "./hyperlane.js";
 import { receiptModel } from "./page-models.js";
 import { DURATION, NOT_SENT, amountsIn, assertShownInFull, exactly, fieldOf, fieldsOf, partsOf, stepPartsOf, stepsOf, textOf } from "./pages.fixtures.js";
 import { transferSubline, transferView } from "./transfer-view.js";
 import { receiptPage } from "./views.js";
-
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
-const byId = Object.fromEntries(buildRoutes(cfg).map((route) => [route.id, route]));
+import { DUSK_TX, LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM, opened } from "./test-helpers/kit.js";
+import { byId, cfg } from "./test-helpers/profiles.js";
 
 const NOW = Date.parse("2026-11-18T09:30:00Z");
-const ACCOUNT = "xGX8tZ9zvamEVKM9vb8GeUQ3xihLd7fQP4w3RSZMD1R61YasXZsgRYRmjStAePvqd4ykZ3mGQhk76e4rvRQ35U2fdS1NGJEvxzKYjB8fD9zShiYphcMmgL6LowdnTzQjkw9";
-const EVM = "0x8A51d0619286d937699D85c1a2c88D67A5a1B75d";
 const receipt = (entry) => receiptModel(entry, { cfg, gasPrice: 1n, locale: "en-GB", now: NOW, own: { account: ACCOUNT, name: "" }, route: byId[entry.routeId], timeZone: "Europe/Amsterdam", url: "https://bridge.test/#/transfer/x" });
-// A receipt with its Details opened, as a press on Details shows them.
-const opened = (page) => page.replace(/<details(?![^>]*\bopen\b)/gu, "<details open");
 const field = (model, label) => fieldOf(opened(receiptPage({ ...model, canAct: true })), label);
 const steps = (model) => model.view.steps.map(({ key, state }) => [key, state]);
-const DUSK_TX = (hash) => `https://explorer.testnet.dusk.network/transactions/transaction?id=${hash}`;
 // The words a receipt's states are said in, by a short phrase each.
 const ARRIVED = /\barrived\b/iu;
 const ARRIVING = /\barriving\b/iu;

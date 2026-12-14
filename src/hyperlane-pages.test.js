@@ -8,29 +8,23 @@ import { duskRecipientHash } from "./hyperlane.js";
 import { balanceLine, receiptModel, reviewChecks, routeDetailRows, routeLines, transfersModel } from "./page-models.js";
 import { amountsIn, assertShownInFull, decode, exactly, fieldOf, fieldsOf, paidOf, partsOf, stepPartsOf, textOf } from "./pages.fixtures.js";
 
-const DUSK_TX = (hash) => `https://explorer.testnet.dusk.network/transactions/transaction?id=${hash}`;
 // That the first transfer to an account waits for its claim: never released by itself.
 const CLAIMED = /\bclaim/iu;
 const AUTOMATIC = /\bautomatic/iu;
 import { buildQuote } from "./quote.js";
 import { cardPage, cardRegions, receiptPage, transferRow } from "./views.js";
 import { assetChoices } from "./bridge-card.js";
+import { ACCOUNT as OTHER, DUSK_TX, LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM, opened } from "./test-helpers/kit.js";
+import { byId, cfg } from "./test-helpers/profiles.js";
 
 /** The card's route line as it reads: its lines, one after the other. */
 const routeLine = (route, cfg, options) => routeLines(route, cfg, options).join(" ");
 
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
-const byId = Object.fromEntries(buildRoutes(cfg).map((route) => [route.id, route]));
 const routeOf = (id) => byId[id];
 
 const GB = "en-GB";
 const AMS = "Europe/Amsterdam";
 const NOW = Date.parse("2026-11-18T09:20:00Z");
-const ACCOUNT = "xGX8tZ9zvamEVKM9vb8GeUQ3xihLd7fQP4w3RSZMD1R61YasXZsgRYRmjStAePvqd4ykZ3mGQhk76e4rvRQ35U2fdS1NGJEvxzKYjB8fD9zShiYphcMmgL6LowdnTzQjkw9";
-const OTHER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-const EVM = "0x8A51d0619286d937699D85c1a2c88D67A5a1B75d";
 
 // Live transaction 86123720…, 95.085867 EURd to Sepolia, on its way.
 const OUT = {
@@ -70,8 +64,6 @@ const HELD = {
 const receipt = (entry, extra = {}) =>
   receiptModel(entry, { cfg, gasPrice: 1n, locale: GB, now: NOW, own: { account: ACCOUNT, name: "" }, route: routeOf(entry.routeId), timeZone: AMS, url: "https://bridge.test/#/transfer/x", ...extra });
 const steps = (model) => model.view.steps.map(({ key, state }) => [key, state]);
-// A receipt with its Details opened, as a press on Details shows them.
-const opened = (page) => page.replace(/<details(?![^>]*\bopen\b)/gu, "<details open");
 // What each of a receipt's fields says, as amounts.
 const amountsOf = (page, labels) => labels.map((label) => amountsIn(fieldOf(page, label).text));
 const pickerOptions = (page) =>

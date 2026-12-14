@@ -4,7 +4,6 @@ import test from "node:test";
 
 import { sepolia } from "viem/chains";
 
-import { loadConfig } from "./config.js";
 import { driverJson, loadDataDriver, toHex } from "./data-driver.js";
 import {
   HYPERLANE_EVM_ABI,
@@ -19,15 +18,8 @@ import {
   readU64,
   transferRemoteArgs,
 } from "./hyperlane.js";
+import { profile } from "./test-helpers/profiles.js";
 
-function profile(name, extra = {}) {
-  globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: name, ...extra };
-  try {
-    return loadConfig();
-  } finally {
-    delete globalThis.__DUSK_BRIDGE_CONFIG__;
-  }
-}
 const { hyperlane } = profile("testnet");
 const bySymbol = Object.fromEntries(hyperlane.tokens.map((token) => [token.symbol, token]));
 

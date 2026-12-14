@@ -6,8 +6,8 @@ import { resolveAccounts } from "@duskdomains/sdk/accounts";
 import { releaseFor } from "@duskdomains/sdk/releases";
 
 import { createDuskNames } from "./dusk-names.js";
+import { ACCOUNT } from "./test-helpers/kit.js";
 
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const ACCOUNT_BYTES = decodeBase58(ACCOUNT);
 
 test("the connected account's verified primary name is read through the lens, once", async () => {
