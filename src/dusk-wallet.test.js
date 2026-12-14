@@ -52,6 +52,8 @@ test("only a refused locked-session request is safe to retry", () => {
   assert.equal(isRecoverableDuskSessionError({ code: 4100 }), true);
   assert.equal(isRecoverableDuskSessionError({ code: 4900 }), false);
   assert.equal(isRecoverableDuskSessionError(unknown), false);
+  // Refused as unauthorized, but after it may have gone out: uncertain comes first.
+  assert.equal(isRecoverableDuskSessionError({ code: 4100, data: { sent: "unknown" } }), false);
   assert.equal(isOutcomeUnknownError(unknown), true);
   assert.equal(isOutcomeUnknownError({ code: 4900, data: { reason: "outcome_unknown" } }), true);
   assert.equal(isOutcomeUnknownError({ code: 4900, data: { reason: "popup_closed" } }), false);

@@ -5,21 +5,16 @@ import test from "node:test";
 import { accountToRawKey } from "@dusk-network/networks/account";
 import { encodeAbiParameters, encodeFunctionResult, pad, toEventSelector } from "viem";
 
-import { loadConfig } from "./config.js";
 import { createDriverLoader, fromHex, toHex } from "./data-driver.js";
 import { createDuskNode } from "./dusk-node.js";
 import { HYPERLANE_EVM_ABI, duskRecipientHash } from "./hyperlane.js";
 import { MAILBOX_FULL, ROUTE_NOT_AS_BOOKED, createHyperlaneReads } from "./hyperlane-reads.js";
+import { LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM } from "./test-helpers/kit.js";
+import { T, cfg } from "./test-helpers/profiles.js";
 
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
-const T = Object.fromEntries(cfg.hyperlane.tokens.map((token) => [token.symbol, token]));
 const NODE = cfg.dusk.nodeUrl;
 const loadDriver = createDriverLoader({ fetch: async (url) => new Response(await readFile(new URL(`../public${url}`, import.meta.url))) });
 
-const ACCOUNT = "xGX8tZ9zvamEVKM9vb8GeUQ3xihLd7fQP4w3RSZMD1R61YasXZsgRYRmjStAePvqd4ykZ3mGQhk76e4rvRQ35U2fdS1NGJEvxzKYjB8fD9zShiYphcMmgL6LowdnTzQjkw9";
-const EVM = "0x8A51d0619286d937699D85c1a2c88D67A5a1B75d";
 const u64 = (value) => {
   const out = new Uint8Array(8);
   new DataView(out.buffer).setBigUint64(0, BigInt(value), true);

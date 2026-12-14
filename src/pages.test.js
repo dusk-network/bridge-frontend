@@ -7,7 +7,6 @@ import { withdrawalGasLimit } from "@dusk-network/networks/gas";
 import { releaseFor } from "@duskdomains/sdk/releases";
 
 import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { contractGroups, explorerAddressUrl, serversLine } from "./contracts.js";
 import { NETWORK_BUSY, actionLead, actionPrivacy, balanceLine, busyNotes, feeNotes, openApproval, pricedReview, receiptModel, recipientLine, replacedLine, reviewChecks, revokeReview, routeDetailRows, routeLines, stepOfReview, transfersModel } from "./page-models.js";
 import { DURATION, ESTIMATE, amountsIn, assertShownInFull, byLabel, copiesOf, decode, exactly, fieldOf, fieldsOf, linksOf, paidOf, partsOf, stepPartsOf, textOf } from "./pages.fixtures.js";
@@ -19,6 +18,8 @@ import { approveLines, duskCallLines, duskTransferLines, migrateLines, withdrawa
 import { driverJson, loadDataDriver } from "./data-driver.js";
 import { NO_PAYOUT, createTracking } from "./tracking.js";
 import { contractCreditLog, messagePassedLog, u256, withdrawalInput } from "./withdrawals.fixtures.js";
+import { ACCOUNT, DUSK_TX, opened } from "./test-helpers/kit.js";
+import { profile } from "./test-helpers/profiles.js";
 
 /** The card's route line as it reads: its lines, one after the other. */
 const routeLine = (route, cfg, options) => routeLines(route, cfg, options).join(" ");
@@ -28,19 +29,10 @@ const DUSKEVM = {
   VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID: "2257e5f8ff49cf7c9704a14ca35acbf48eb7ade11a079d98d5cd5655eea1b31d",
   VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "14eeb3d4021aff09af2c515603a01f8d956a7f6411d11a1b1c0b0561a93fb1b9",
 };
-function profile(name, extra = {}) {
-  globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: name, ...extra };
-  try {
-    return loadConfig();
-  } finally {
-    delete globalThis.__DUSK_BRIDGE_CONFIG__;
-  }
-}
 const testnet = profile("testnet", DUSKEVM);
 const mainnet = profile("mainnet");
 const routesOf = (cfg) => Object.fromEntries(buildRoutes(cfg).map((route) => [route.mode, route]));
 const T = routesOf(testnet);
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 // Whom testnet's 1,008 DUSK withdrawal (the fixture) pays.
 const PAID = "213qXNRaEAXrgJTFxXsPMeFasiEtPVJwZ3x2wKgZog2kXtXE7ovGRFfn1spfKBU4AUitAS91nM5T7HSvwRiyYCHLRaTTnJQbZn1TKnDySEiKZxX8vyodtWorbMuybDV5JJ9Y";
 // A Portal call as the bridge sends it: its arguments, encoded by the Portal's own data driver.
@@ -89,12 +81,8 @@ const MOVES_NO_DUSK = /\b(?:no DUSK moves|moves no DUSK)\b/iu;
 const PAYS_OUT = /\bpays? out\b/iu;
 // The explorers' pages, as the page links them.
 const DUSK_ACCOUNT = (account) => `https://explorer.testnet.dusk.network/accounts/?key=${account}`;
-const DUSK_TX = (hash) => `https://explorer.testnet.dusk.network/transactions/transaction?id=${hash}`;
 const DUSKEVM_ADDRESS = (address) => `https://explorer.testnet.evm.dusk.network/address/${address}`;
 const SEPOLIA_ADDRESS = (address) => `https://sepolia.etherscan.io/address/${address}`;
-
-// A page with its Details opened, as a press on Details shows them.
-const opened = (page) => page.replace(/<details(?![^>]*\bopen\b)/gu, "<details open");
 
 /** An allowance with no limit, said as that: no amount, no 0, never that nothing's left of it. */
 function assertUnlimited(text) {

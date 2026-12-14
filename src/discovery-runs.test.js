@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createDiscoveryRuns } from "./discovery-runs.js";
+import { settle } from "./test-helpers/kit.js";
 
 function setup() {
   let connected = { dusk: "A", evm: null };
@@ -23,8 +24,6 @@ function setup() {
     tick: (ms) => (clock += ms),
   };
 }
-
-const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test("an account changed while discovery runs is read right after it, and the old run isn't fresh", async () => {
   const { connect, reads, runs } = setup();

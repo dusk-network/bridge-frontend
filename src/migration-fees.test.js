@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createMigrationFees } from "./migration-fees.js";
+import { settle } from "./test-helpers/kit.js";
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
 const ROUTE = { from: { id: "bsc", kind: "evm" }, id: "bsc-to-dusk", mode: "migration", to: { id: "dusk", kind: "dusk" } };
 const hash = (byte) => `0x${byte.repeat(32)}`;
 const mined = (approval = hash("a7")) => ({ approval: { at: 1, block: 100, gasWei: 46_194_000_739_104n, hash: approval }, approvalState: "found", gasWei: 47_005_000_752_080n, state: "mined", totalWei: 93_199_001_491_184n });

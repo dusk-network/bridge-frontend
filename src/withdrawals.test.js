@@ -7,16 +7,12 @@ import { networks } from "@dusk-network/networks";
 import { evmAddressOf } from "@dusk-network/networks/duskevm";
 import { encodeAbiParameters, keccak256, toHex, toRlp } from "viem";
 
-import { loadConfig } from "./config.js";
 import { driverJson, loadDataDriver } from "./data-driver.js";
 import { buildContractCallRequest } from "./dusk-wallet.js";
 import { WITHDRAWAL_GAS_REFUSAL } from "./gas.js";
 import { NOT_A_DUSK_WITHDRAWAL, PROVED_BY_ANOTHER_ACCOUNT, createPageWithdrawals, inWords } from "./withdrawals.js";
 import { TIP, TX, messagePassedLog, receiptOf, u256, withdrawalInput } from "./withdrawals.fixtures.js";
-
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
+import { cfg } from "./test-helpers/profiles.js";
 
 const { anchor_state_registry: REGISTRY, dispute_game_factory: FACTORY, optimism_portal: PORTAL } = networks.testnet.duskEvm.contracts;
 const HUB = "d5".repeat(32);

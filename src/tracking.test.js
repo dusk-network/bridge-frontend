@@ -13,12 +13,10 @@ import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
 import { networks } from "@dusk-network/networks";
 import { encodeDepositArgs, evmAddressOf } from "@dusk-network/networks/duskevm";
 
-// Two accounts the networks' files name: the BSC and the Sepolia bridge accounts.
-const MAINNET_BSC_BRIDGE_ACCOUNT = networks.mainnet.routes.services[0].account;
-const TESTNET_REGGIO_BRIDGE_ACCOUNT = networks.testnet.routes.services[0].account;
 import { createDuskNode } from "./dusk-node.js";
 import { createScheduler, createTracking, takenByAnother } from "./tracking.js";
 import { NOT_A_DUSK_WITHDRAWAL } from "./withdrawals.js";
+import { MAINNET_BSC_BRIDGE_ACCOUNT, TESTNET_REGGIO_BRIDGE_ACCOUNT } from "./test-helpers/kit.js";
 
 const SENDER = MAINNET_BSC_BRIDGE_ACCOUNT; // any valid Dusk account works here
 const RECIPIENT = "0x3E5B8223e638CB414BEF8CF95393460cA1C3a11d";

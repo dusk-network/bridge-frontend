@@ -6,6 +6,8 @@ import { DuskError } from "@dusk/connect";
 import { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, encodePopupEnvelope, parsePopupEnvelope } from "@dusk/connect/popup";
 import { networks } from "@dusk-network/networks";
 
+import { ACCOUNT, OTHER } from "./test-helpers/kit.js";
+
 // The page as testnet's site runs it, with its settings from deployments.json:
 // set before the page's own modules load, as they read them then.
 globalThis.__DUSK_BRIDGE_CONFIG__ = JSON.parse(readFileSync(new URL("../deployments.json", import.meta.url), "utf8"))["https://bridge.testnet.dusk.network/"];
@@ -22,9 +24,10 @@ const cfg = loadConfig();
 delete globalThis.__DUSK_BRIDGE_CONFIG__;
 const routes = buildRoutes(cfg);
 
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-const OTHER = "213qXNRaEAXrgJTFxXsPMeFasiEtPVJwZ3x2wKgZog2kXtXE7ovGRFfn1spfKBU4AUitAS91nM5T7HSvwRiyYCHLRaTTnJQbZn1TKnDySEiKZxX8vyodtWorbMuybDV5JJ9Y";
 const EVM = "0x75685f9D88749B583732B40d56fe007cD404b72D";
+// An EVM account the page's wallet isn't on until it switches, and Sepolia, as a wallet names it.
+const OTHER_EVM = "0x00000000000000000000000000000000000000e1";
+const SEPOLIA = "0xaa36a7";
 const SENT_AT = Date.parse("2026-11-20T09:00:00Z");
 
 // USDd held on Dusk for an account this page knows only by its hash: anyone can claim it for it.
@@ -60,6 +63,12 @@ const WITHDRAWAL = {
 /** Lets what's under way finish: wallet and network answers, each a promise away. */
 async function settle() {
   for (let turn = 0; turn < 30; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** The page's timers `ms` on, and what they started finished. */
+async function tick(t, ms) {
+  t.mock.timers.tick(ms);
+  await settle();
 }
 
 /** What the controller draws into and listens on: the slots it looks up, the page's live region and sheet among them. */
@@ -215,6 +224,9 @@ async function openPage(...args) {
   return page;
 }
 
+/** What the page's message says, as shown now. */
+const messageOf = (slots) => partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
+
 /** A request the wallet answers when the test says: `refuse` cancels it there. */
 function waiting() {
   const asked = [];
@@ -229,8 +241,7 @@ function waiting() {
 async function said(t, slots) {
   await settle();
   const shown = partsOf(slots.main.innerHTML, "message").map(textOf);
-  t.mock.timers.tick(100);
-  await settle();
+  await tick(t, 100);
   return { heard: slots.live.textContent, shown };
 }
 
@@ -465,12 +476,10 @@ test("a receipt opened by its hash without the 0x is drawn again as its transfer
   let proved = false;
   const tracking = { ...services.tracking, refresh: async (entry) => (proved ? { stage: "proven_waiting", status: "pending" } : { status: entry.status }) };
   const { slots } = await openPage(t, `#/transfer/${WITHDRAWAL.hash.slice(2)}`, [WITHDRAWAL], { network: { ...services, tracking } });
-  t.mock.timers.tick(1);
-  await settle();
+  await tick(t, 1);
   const before = slots.main.innerHTML;
   proved = true;
-  t.mock.timers.tick(15_000);
-  await settle();
+  await tick(t, 15_000);
   assert.notEqual(slots.main.innerHTML, before);
 });
 
@@ -526,13 +535,11 @@ test("why a claim for an unknown account didn't go stands while the transfer is 
   await root.press({ action: "escrow-claim", id: HELD.id });
   assert.match((await said(t, slots)).shown.join(" "), /\bisn't known\b/u);
   // Checked again, still held: it stands.
-  t.mock.timers.tick(15_000);
-  await settle();
-  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /\bisn't known\b/u);
+  await tick(t, 15_000);
+  assert.match(messageOf(slots), /\bisn't known\b/u);
   // Claimed by its account since: the receipt says so, and nothing more about claiming it.
   claimed = true;
-  t.mock.timers.tick(15_000);
-  await settle();
+  await tick(t, 15_000);
   assert.match(textOf(slots.main.innerHTML), /\bClaimed on Dusk\b/u);
   assert.deepEqual(partsOf(slots.main.innerHTML, "message"), []);
 });
@@ -547,7 +554,7 @@ test("a refusal stays through the wallet's news when no account changed, and goe
   for (const news of [{ ...wallet.state }, { ...wallet.state, session: { status: "disconnected" } }]) {
     tell(news);
     await settle();
-    assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /\bcancelled\b/iu);
+    assert.match(messageOf(slots), /\bcancelled\b/iu);
   }
   // Connected after all.
   tell({ ...wallet.state, session: duskSessionOf(ACCOUNT) });
@@ -556,29 +563,15 @@ test("a refusal stays through the wallet's news when no account changed, and goe
 });
 
 test("why a claim for an unknown account didn't go stays while that's so, through wallet switches, and goes once its account is known", async (t) => {
-  // An EVM wallet in the page, which tells it when its account changes.
-  const told = {};
-  globalThis.ethereum = {
-    on: (event, listener) => {
-      told[event] = listener;
-    },
-    removeListener() {},
-    request: async ({ method }) => (method === "eth_accounts" ? [EVM] : method === "eth_chainId" ? "0xaa36a7" : null),
-  };
-  t.after(() => delete globalThis.ethereum);
-  let listener;
-  const wallet = { ...duskWallet(ACCOUNT), subscribe: (each) => ((listener = each), () => {}) };
-  // Dusk Wallet on another profile: its state, and its news of it.
-  const switchTo = (account) => {
-    wallet.state = { ...wallet.state, session: duskSessionOf(account) };
-    listener(wallet.state);
-  };
+  // An EVM wallet in the page, which tells it when its account changes, and Dusk Wallet, which tells it of another profile.
+  const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
+  const { switchTo, wallet } = duskSender(ACCOUNT);
   const { root, slots } = await openPage(t, `#/transfer/${HELD.hash}`, [HELD], { wallet });
-  const message = () => partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
+  const message = () => messageOf(slots);
   await root.press({ action: "escrow-claim", id: HELD.id });
   assert.match((await said(t, slots)).shown.join(" "), /\bisn't known\b/u);
   // The EVM wallet on another account: the transfer is held, its account unknown, as before.
-  told.accountsChanged(["0x00000000000000000000000000000000000000e1"]);
+  evm.switchTo(OTHER_EVM);
   await settle();
   assert.match(message(), /\bisn't known\b/u);
   // Dusk Wallet on another account that isn't the one it pays: still unknown here.
@@ -592,14 +585,9 @@ test("why a claim for an unknown account didn't go stays while that's so, throug
 });
 
 test("choosing another profile keeps why a claim didn't go while that's so, and drops it once the account it pays connects", async (t) => {
-  let listener;
   let letGo;
   let next = networks.mainnet.routes.services[0].account;
-  const wallet = { ...duskWallet(ACCOUNT), subscribe: (each) => ((listener = each), () => {}) };
-  const switchTo = (account) => {
-    wallet.state = { ...wallet.state, session: duskSessionOf(account) };
-    listener(wallet.state);
-  };
+  const { switchTo, wallet } = duskSender(ACCOUNT);
   // Dusk Wallet lets go when the test says, and connects the profile chosen next.
   wallet.disconnect = () =>
     new Promise((resolve) => {
@@ -610,7 +598,7 @@ test("choosing another profile keeps why a claim didn't go while that's so, and 
     });
   wallet.connect = async () => switchTo(next);
   const { root, slots } = await openPage(t, `#/transfer/${HELD.hash}`, [HELD], { wallet });
-  const message = () => partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
+  const message = () => messageOf(slots);
   await root.press({ action: "escrow-claim", id: HELD.id });
   assert.match((await said(t, slots)).shown.join(" "), /\bisn't known\b/u);
   // Other profile: while Dusk Wallet lets go, and on an account that isn't the one it pays.
@@ -628,93 +616,46 @@ test("choosing another profile keeps why a claim didn't go while that's so, and 
 });
 
 test("why a claim didn't go goes once its transfer isn't on the page: an EVM switch takes its row off Activity's list", async (t) => {
-  const told = {};
-  globalThis.ethereum = {
-    on: (event, listener) => {
-      told[event] = listener;
-    },
-    removeListener() {},
-    request: async ({ method }) => (method === "eth_accounts" ? [EVM] : method === "eth_chainId" ? "0xaa36a7" : null),
-  };
-  t.after(() => delete globalThis.ethereum);
+  const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
   // Held for an account this page doesn't know, sent from another device: listed by its EVM sender alone.
   const elsewhere = { ...HELD, parties: [EVM], sentHere: false };
   const { root, slots } = await openPage(t, "#/transfers", [elsewhere]);
-  const message = () => partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
+  const message = () => messageOf(slots);
   await root.press({ action: "escrow-claim", id: elsewhere.id });
   assert.match((await said(t, slots)).shown.join(" "), /\bisn't known\b/u);
   assert.match(slots.main.innerHTML, new RegExp(elsewhere.hash, "u"));
   // The EVM wallet on an unrelated account: the row goes, and its message with it.
-  told.accountsChanged(["0x00000000000000000000000000000000000000e1"]);
+  evm.switchTo(OTHER_EVM);
   await settle();
   assert.doesNotMatch(slots.main.innerHTML, new RegExp(elsewhere.hash, "u"));
   assert.equal(message(), "");
 });
 
 test("a withdrawal is reviewed only once its fee is worked out for its call, and the wallet is asked for that fee's gas limit and price caps", async (t) => {
-  // An EVM wallet on DuskEVM testnet, which keeps what it's asked to send.
-  const sent = [];
-  globalThis.ethereum = {
-    on() {},
-    removeListener() {},
-    request: async ({ method, params }) => {
-      if (method === "eth_accounts" || method === "eth_requestAccounts") return [EVM];
-      if (method === "eth_chainId") return "0x2e9";
-      if (method === "eth_sendTransaction") {
-        sent.push(params[0]);
-        return `0x${"ab".repeat(32)}`;
-      }
-      return null;
-    },
-  };
-  t.after(() => delete globalThis.ethereum);
-  // DuskEVM as testnet's RPC reads it: the call's own estimate where there's a call, else what a withdrawal usually needs.
-  const evmReads = {
-    withdrawalState: async (_owner, { amountWei, duskAccount } = {}) => {
-      const estimated = Boolean(amountWei && duskAccount);
-      return {
-        balanceWei: 312n * 10n ** 18n,
-        baseFeeWei: 10_000_000_000n,
-        estimated,
-        gas: estimated ? 138_439n : 140_000n,
-        gasLimit: estimated ? 166_127n : 168_000n,
-        gasPriceWei: 10_001_000_000n,
-        l1FeeMaxWei: 379n,
-        operatorFeeWei: estimated ? 24_071_158_578_548_300n : 24_320_000_007_200_000n,
-        tipWei: 1_000_000n,
-      };
-    },
-  };
-  const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads } });
-  const type = async (value) => {
-    for (const listener of root.listeners.input) listener({ target: { classList: { contains: () => false }, name: "amount", value } });
-    await settle();
-  };
+  const evm = evmWallet(t);
+  const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads: withdrawalReads() } });
   // Typed, and Review pressed before the call is estimated: nothing to review yet.
-  await type("1");
+  await typeAmount(root, "1");
   await root.press({ action: "review" });
   assert.equal(slots.sheet.open, false);
   // Estimated for it: the review opens, and Confirm asks the wallet for what the fee was quoted at.
-  t.mock.timers.tick(500);
-  await settle();
+  await tick(t, 500);
   await root.press({ action: "review" });
   assert.equal(slots.sheet.open, true);
+  // A press in the moment it came up, as a double-click's second lands: not taken.
+  await root.press({ action: "confirm" });
+  assert.deepEqual(evm.sent, []);
   t.mock.timers.tick(600);
   await root.press({ action: "confirm" });
   await settle();
   assert.deepEqual(
-    sent.map(({ gas, maxFeePerGas, maxPriorityFeePerGas, value }) => ({ gas, maxFeePerGas, maxPriorityFeePerGas, value })),
+    evm.sent.map(({ gas, maxFeePerGas, maxPriorityFeePerGas, value }) => ({ gas, maxFeePerGas, maxPriorityFeePerGas, value })),
     [{ gas: "0x288ef", maxFeePerGas: "0x4a8270a40", maxPriorityFeePerGas: "0xf4240", value: "0xde0b6b3a7640000" }],
   );
 });
 
 test("a withdrawal whose fee couldn't be worked out for its call isn't reviewed, and offers to try again", async (t) => {
-  globalThis.ethereum = {
-    on() {},
-    removeListener() {},
-    request: async ({ method }) => (method === "eth_accounts" ? [EVM] : method === "eth_chainId" ? "0x2e9" : null),
-  };
-  t.after(() => delete globalThis.ethereum);
+  evmWallet(t);
   // DuskEVM's RPC refusing the call's estimate, not answering at all, or answering all but a part of
   // its fee (the oracle's getOperatorFee came back with an error), until it's tried again.
   for (const fails of ["estimate", "read", "part"]) {
@@ -737,11 +678,7 @@ test("a withdrawal whose fee couldn't be worked out for its call isn't reviewed,
       },
     };
     const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads } });
-    for (const listener of root.listeners.input) listener({ target: { classList: { contains: () => false }, name: "amount", value: "1" } });
-    await settle();
-    t.mock.timers.tick(500);
-    await settle();
-    await root.press({ action: "review" });
+    await review(t, { root });
     assert.equal(slots.sheet.open, false, fails);
     assert.match(slots.main.innerHTML, /data-action="read-again"/u, fails);
     // Tried again, and worked out this time: reviewed.
@@ -793,7 +730,7 @@ function evmWallet(t, account = EVM, { chainId = "0x2e9", refuseSwitch = false }
     sent,
     switchTo: (next) => {
       now = next;
-      told.accountsChanged?.([next]);
+      told.accountsChanged([next]);
     },
   };
 }
@@ -880,23 +817,25 @@ async function typeField(root, name, value) {
 
 const typeAmount = (root, value) => typeField(root, "amount", value);
 
+/** Types `amount` on the open card, and `recipient` where one's given, and opens its review once its reads landed. */
+async function review(t, { root }, amount = "1", recipient = "") {
+  await typeAmount(root, amount);
+  if (recipient) await typeField(root, "recipient", recipient);
+  await tick(t, 500);
+  await root.press({ action: "review" });
+}
+
 test("a review closes once a wallet switch changes what it would send, and nothing is sent: the Dusk account it pays, or the EVM account that signs it", async (t) => {
   for (const switched of ["dusk", "evm"]) {
     const evm = evmWallet(t);
-    let listener;
-    const wallet = { ...duskWallet(ACCOUNT), subscribe: (each) => ((listener = each), () => {}) };
-    const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads: withdrawalReads() }, wallet });
-    await typeAmount(root, "1");
-    t.mock.timers.tick(500);
-    await settle();
+    const dusk = duskSender(ACCOUNT);
+    const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads: withdrawalReads() }, wallet: dusk.wallet });
     // Reviewed paying the connected Dusk account, from the connected EVM account.
-    await root.press({ action: "review" });
+    await review(t, { root });
     assert.equal(slots.sheet.open, true, switched);
     // Dusk Wallet on another profile, which it would pay now, or the EVM wallet on another account, which would sign it.
-    if (switched === "dusk") {
-      wallet.state = { ...wallet.state, session: duskSessionOf(OTHER) };
-      listener(wallet.state);
-    } else evm.switchTo("0x00000000000000000000000000000000000000e1");
+    if (switched === "dusk") dusk.switchTo(OTHER);
+    else evm.switchTo(OTHER_EVM);
     await settle();
     assert.equal(slots.sheet.open, false, switched);
     t.mock.timers.tick(600);
@@ -907,6 +846,24 @@ test("a review closes once a wallet switch changes what it would send, and nothi
   }
 });
 
+test("confirm stops before preparing a popup or sending if the Dusk signer moved before any subscription closed the review", async (t) => {
+  const dusk = duskSender(ACCOUNT);
+  const gesture = t.mock.fn(() => true);
+  dusk.wallet.prepareProviderGesture = gesture;
+  const page = await openWithdrawal(t, dusk.wallet);
+  const { root, slots } = page;
+  await root.press({ action: "withdrawal-prove", id: WITHDRAWAL.id });
+  await prepared(slots);
+  t.mock.timers.tick(600);
+  // Wallet state moves without emitting a subscription event first.
+  dusk.wallet.state = { ...dusk.wallet.state, session: duskSessionOf(OTHER) };
+  await root.press({ action: "confirm" });
+  await settle();
+  assert.equal(gesture.mock.callCount(), 0);
+  assert.deepEqual(dusk.sent, []);
+  assert.match(textOf(slots.sheet.innerHTML), /switched|another/iu);
+});
+
 test("an amount Max filled in is worked out again once its call's estimate changes the fee, keeping that whole fee aside", async (t) => {
   const evm = evmWallet(t);
   // Max at the gas a withdrawal usually needs, a limit of 168,000; its call's own estimate asks 170,000.
@@ -914,10 +871,8 @@ test("an amount Max filled in is worked out again once its call's estimate chang
   const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads: withdrawalReads({ exact }) } });
   await settle();
   await root.press({ action: "max" });
-  t.mock.timers.tick(500);
-  await settle();
-  t.mock.timers.tick(500);
-  await settle();
+  await tick(t, 500);
+  await tick(t, 500);
   // Not more than there is: reviewed, and what's sent leaves the whole fee at that limit.
   await root.press({ action: "review" });
   assert.equal(slots.sheet.open, true);
@@ -938,10 +893,7 @@ test("a confirmed send that waits on a wallet stops before the wallet is asked o
     const evm = evmWallet(t);
     const dusk = duskSender(ACCOUNT);
     const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads: withdrawalReads() }, wallet: dusk.wallet });
-    await typeAmount(root, "1");
-    t.mock.timers.tick(500);
-    await settle();
-    await root.press({ action: "review" });
+    await review(t, { root });
     t.mock.timers.tick(600);
     evm.hold("wallet_switchEthereumChain");
     await root.press({ action: "confirm" });
@@ -958,16 +910,13 @@ test("a confirmed send that waits on a wallet stops before the wallet is asked o
     const evm = evmWallet(t);
     const dusk = duskSender(ACCOUNT);
     const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { clock: true, wallet: dusk.wallet });
-    await typeAmount(root, "1");
-    t.mock.timers.tick(500);
-    await settle();
-    await root.press({ action: "review" });
+    await review(t, { root });
     assert.equal(slots.sheet.open, true);
     await prepared(slots);
     t.mock.timers.tick(600);
     dusk.hold();
     await root.press({ action: "confirm" });
-    evm.switchTo("0x00000000000000000000000000000000000000e1");
+    evm.switchTo(OTHER_EVM);
     await settle();
     dusk.release();
     await settle();
@@ -981,28 +930,18 @@ test("an amount Max filled in settles as a withdrawal's base fee moves up and do
   // Each read of the call a base fee apart from the last, up and down, at a limit above the one Max started from.
   const exact = { gas: 141_667n, gasLimit: 170_000n, operatorFeeWei: 24_585_714_293_000_000n };
   let reads = 0;
+  const usual = withdrawalReads({ exact });
   const evmReads = {
-    withdrawalState: async (_owner, { amountWei, duskAccount } = {}) => {
-      const call = Boolean(amountWei && duskAccount);
-      if (call) reads += 1;
-      return {
-        balanceWei: 312n * 10n ** 18n,
-        baseFeeWei: call && reads % 2 === 1 ? 10_000_100_000n : 10_000_000_000n,
-        estimated: call,
-        gasPriceWei: 10_001_000_000n,
-        l1FeeMaxWei: 379n,
-        tipWei: 1_000_000n,
-        ...(call ? exact : { gas: 140_000n, gasLimit: 168_000n, operatorFeeWei: 24_320_000_007_200_000n }),
-      };
+    withdrawalState: async (owner, call) => {
+      const state = await usual.withdrawalState(owner, call);
+      if (state.estimated) reads += 1;
+      return { ...state, baseFeeWei: state.estimated && reads % 2 === 1 ? 10_000_100_000n : 10_000_000_000n };
     },
   };
   const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads } });
   await settle();
   await root.press({ action: "max" });
-  for (let round = 0; round < 6; round += 1) {
-    t.mock.timers.tick(500);
-    await settle();
-  }
+  for (let round = 0; round < 6; round += 1) await tick(t, 500);
   // Settled within a few reads, and reviewable.
   assert.ok(reads <= 3, `${reads} reads`);
   await root.press({ action: "review" });
@@ -1022,10 +961,7 @@ test("a send goes ahead when Dusk Wallet's session drops and comes back on the s
     evmWallet(t);
     const dusk = duskSender(ACCOUNT);
     const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { clock: true, wallet: dusk.wallet });
-    await typeAmount(root, "1");
-    t.mock.timers.tick(500);
-    await settle();
-    await root.press({ action: "review" });
+    await review(t, { root });
     await prepared(slots);
     t.mock.timers.tick(600);
     dusk.hold();
@@ -1056,20 +992,14 @@ test("a typed .dusk name whose lookup fails while a withdrawal is confirmed stop
           }),
   };
   const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads: withdrawalReads(), names } });
-  const recipient = async (value) => {
-    for (const listener of root.listeners.input) listener({ target: { classList: { contains: () => false }, name: "recipient", value } });
-    await settle();
-  };
+  const recipient = (value) => typeField(root, "recipient", value);
   await recipient("alice.dusk");
-  t.mock.timers.tick(300);
-  await settle();
+  await tick(t, 300);
   await typeAmount(root, "1");
-  t.mock.timers.tick(61_000);
-  await settle();
+  await tick(t, 61_000);
   fail = () => {};
   await recipient("alice.dusk");
-  t.mock.timers.tick(500);
-  await settle();
+  await tick(t, 500);
   await root.press({ action: "review" });
   assert.equal(slots.sheet.open, true);
   assert.match(slots.sheet.innerHTML, new RegExp(OTHER, "u"));
@@ -1082,26 +1012,23 @@ test("a typed .dusk name whose lookup fails while a withdrawal is confirmed stop
   await settle();
   assert.deepEqual(evm.sent, []);
   assert.equal(slots.sheet.open, false);
-  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /\bCouldn't look up alice\.dusk\b/u);
+  assert.match(messageOf(slots), /\bCouldn't look up alice\.dusk\b/u);
 });
 
 test("Max worked out on one EVM account is worked out afresh for another, with its own balance", async (t) => {
   const evm = evmWallet(t);
   // 1 DUSK on the account Max was pressed on, 312 DUSK on the one switched to.
   const reads = withdrawalReads();
-  const OTHER_EVM = "0x00000000000000000000000000000000000000e1";
   const evmReads = {
     withdrawalState: async (owner, gas) => ({ ...(await reads.withdrawalState(owner, gas)), balanceWei: owner.toLowerCase() === OTHER_EVM ? 312n * 10n ** 18n : 10n ** 18n }),
   };
   const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { clock: true, network: { ...services, evmReads } });
   await settle();
   await root.press({ action: "max" });
-  t.mock.timers.tick(500);
-  await settle();
+  await tick(t, 500);
   evm.switchTo(OTHER_EVM);
   await settle();
-  t.mock.timers.tick(500);
-  await settle();
+  await tick(t, 500);
   await root.press({ action: "review" });
   assert.equal(slots.sheet.open, true);
   t.mock.timers.tick(600);
@@ -1143,10 +1070,7 @@ test("an approval mined after its review closed leaves the card knowing it's app
     migrationState: async () => ({ allowanceWei: mined ? 10n ** 18n : 0n, balanceWei: 10n ** 21n, gasCoinWei: 10n ** 17n, gasPriceWei: 1_000_000_000n }),
   };
   const { root, slots } = await openPage(t, "#/move/ethereum-to-dusk", [], { clock: true, network: { ...services, evmReads }, wallet: dusk.wallet });
-  await typeAmount(root, "1");
-  t.mock.timers.tick(500);
-  await settle();
-  await root.press({ action: "review" });
+  await review(t, { root });
   t.mock.timers.tick(600);
   await root.press({ action: "confirm" });
   // Sent, and waiting to be mined, as Dusk Wallet switches the profile it pays; the card reads again meanwhile.
@@ -1155,10 +1079,7 @@ test("an approval mined after its review closed leaves the card knowing it's app
   await settle();
   mined = true;
   receipt();
-  for (let turn = 0; turn < 5; turn += 1) {
-    t.mock.timers.tick(4_000);
-    await settle();
-  }
+  for (let turn = 0; turn < 5; turn += 1) await tick(t, 4_000);
   assert.equal(slots.sheet.open, false);
   // Reviewed again and confirmed: what goes to the wallet is the migration, not another approval.
   await root.press({ action: "review" });
@@ -1320,14 +1241,14 @@ test("a blocked popup retries synchronously on click and cancels cleanly", async
   // Cancelling after a blocked retry resolves null -> @dusk/connect rejects with popup_blocked -> card gives clear popup guidance.
   await root.press({ action: "popup-blocked-cancel" });
   assert.equal(slots.sheet.open, false);
-  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /blocked the Dusk Wallet window/u);
+  assert.match(messageOf(slots), /blocked the Dusk Wallet window/u);
 
   // Cancelling before attempting retry rejects as user cancellation (4001).
   await root.press({ action: "connect-dusk" });
   assert.equal(slots.sheet.open, true);
   await root.press({ action: "popup-blocked-cancel" });
   assert.equal(slots.sheet.open, false);
-  assert.match(partsOf(slots.main.innerHTML, "message").map(textOf).join(" "), /Cancelled/u);
+  assert.match(messageOf(slots), /Cancelled/u);
 
   // Allow the retry, then close the popup before the handshake.
   await root.press({ action: "connect-dusk" });
@@ -1337,8 +1258,7 @@ test("a blocked popup retries synchronously on click and cancels cleanly", async
   assert.equal(slots.sheet.open, false);
   assert.equal(browser.popup.closed, false);
   browser.popup.close();
-  t.mock.timers.tick(500);
-  await settle();
+  await tick(t, 500);
 });
 
 test("Switch profile explains the disconnect when the second popup is blocked and resumes on Continue", async (t) => {
@@ -1472,20 +1392,13 @@ const depositServices = {
 };
 const storedActivity = () => JSON.parse(globalThis.localStorage.getItem(`dusk-bridge:activity:v2:${cfg.profile}`) ?? "[]");
 
-async function fillAndReview(t, { root }) {
-  await typeAmount(root, "1");
-  await typeField(root, "recipient", EVM);
-  t.mock.timers.tick(500);
-  await settle();
-  await root.press({ action: "review" });
-}
 
 test("fresh send outcome_unknown with error.data.hash persists Activity using review.signer and links to its receipt", async (t) => {
   const txHash = "de".repeat(32);
   const dusk = duskSender(ACCOUNT);
   const page = await openPage(t, "#/move/dusk-to-dusk-evm", [], { clock: true, network: depositServices, wallet: dusk.wallet });
   const { slots } = page;
-  await fillAndReview(t, page);
+  await review(t, page, "1", EVM);
   await switchDuringSend(t, page, dusk, txHash);
   assert.match(slots.sheet.innerHTML, new RegExp(`data-action="view-outcome"[^>]*data-href="#/transfer/${txHash}"`, "u"));
   assert.match(slots.sheet.innerHTML, new RegExp(txHash.slice(0, 6), "u"));
@@ -1533,7 +1446,7 @@ test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane 
 
   await root.press({ action: "close-sheet" });
   await go("#/move/dusk-to-sepolia-eurd");
-  await fillAndReview(t, page);
+  await review(t, page, "1", EVM);
   assert.match(slots.sheet.innerHTML, /Approve/u);
   await checkNoTransfer();
 });
@@ -1566,7 +1479,7 @@ test("choosing Dusk Web Wallet from the multi-wallet sheet connects synchronousl
   };
   evmWallet(t, EVM, { chainId: "0x1", refuseSwitch: true });
   const { root, slots } = await openPage(t, "#/move/dusk-evm-to-dusk", [], { wallet });
-  const message = () => partsOf(slots.main.innerHTML, "message").map(textOf).join(" ");
+  const message = () => messageOf(slots);
   await root.press({ action: "connect-dusk" });
   assert.equal(slots.sheet.open, true);
   assert.match(slots.sheet.innerHTML, /Dusk Wallet/u);
@@ -1701,7 +1614,7 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
   // 2. Hyperlane approval fee change closes the prepared popup before rebuilding
   await root.press({ action: "close-sheet" });
   await go("#/move/dusk-to-sepolia-eurd");
-  await fillAndReview(t, page);
+  await review(t, page, "1", EVM);
   dispatchFeeVal = 2_000_000n;
   const beforeApproveFeeChange = wallet.closePreparedPopup.mock.callCount();
   await confirm(t, page, wallet.prepareProviderGesture);
@@ -1718,7 +1631,7 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
   allowanceVal = 10_000_000_000n;
   dispatchFeeVal = 1_000_000n;
   await go("#/move/dusk-to-sepolia-eurd");
-  await fillAndReview(t, page);
+  await review(t, page, "1", EVM);
   dispatchFeeVal = 3_000_000n;
   const beforeFeeChange = wallet.closePreparedPopup.mock.callCount();
   await confirm(t, page, wallet.prepareProviderGesture);
@@ -1749,7 +1662,6 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
 // ---------------------------------------------------------------------------
 
 const everyRoute = buildRoutes({ ...cfg, pausedRoutes: [] });
-const SEPOLIA = "0xaa36a7";
 const word = (value) => `0x${BigInt(value).toString(16).padStart(64, "0")}`;
 const MINED = { blockHash: `0x${"cd".repeat(32)}`, blockNumber: "0x10", logs: [], status: "0x1", transactionIndex: "0x0" };
 
@@ -1793,14 +1705,6 @@ const hyperlaneReads = (more = {}) => ({
   ...more,
 });
 
-/** Types 5 on the open card and opens its review. */
-async function reviewFive(t, { root }) {
-  await typeAmount(root, "5");
-  t.mock.timers.tick(500);
-  await settle();
-  await root.press({ action: "review" });
-}
-
 test("each route sends its own request, and keeps the transfer with its accounts, its hash and what its tracking starts from", async (t) => {
   const evmReads = {
     ...withdrawalReads(),
@@ -1825,13 +1729,10 @@ test("each route sends its own request, and keeps the transfer with its accounts
     const dusk = duskSender(ACCOUNT);
     const network = { ...depositServices, evmReads, hyperlane: hyperlaneReads(), node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
     const page = await openPage(t, `#/move/${route}`, [], { bridgeRoutes: everyRoute, clock: true, network, wallet: dusk.wallet });
-    await reviewFive(t, page);
+    await review(t, page, "5");
     for (const _ of chainId === SEPOLIA ? sends : [1]) {
       await confirm(t, page);
-      for (let turn = 0; turn < 3; turn += 1) {
-        t.mock.timers.tick(4_000);
-        await settle();
-      }
+      for (let turn = 0; turn < 3; turn += 1) await tick(t, 4_000);
     }
     await until(() => globalThis.location.hash.startsWith("#/transfer/"));
     const asked = [...evm.sent.map(({ to }) => to), ...dusk.sent.map(({ fnName, kind, memo, to }) => [kind, fnName ?? `${to} ${memo}`].join(" "))];
@@ -1849,10 +1750,12 @@ test("each route sends its own request, and keeps the transfer with its accounts
 
 test("a delivery fee that moved since the review is shown on it, and nothing goes to the EVM wallet until it's confirmed again", async (t) => {
   const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
+  // Sent, it's followed until it's mined: by this RPC, not Sepolia's own.
+  sepoliaRpc(t, () => 0n);
   let native = 7n;
   const network = { ...depositServices, hyperlane: hyperlaneReads({ transferCharge: async () => ({ native, token: 0n }) }) };
   const page = await openPage(t, "#/move/sepolia-to-dusk", [], { clock: true, network });
-  await reviewFive(t, page);
+  await review(t, page, "5");
   native = 9n;
   await confirm(t, page);
   await prepared(page.slots);
@@ -1880,13 +1783,10 @@ test("a revoke asks the EVM wallet for an approval of 0 from the account it was 
     if (switches) evm.hold("eth_accounts");
     await page.root.press({ action: "confirm" });
     if (switches) {
-      evm.switchTo("0x00000000000000000000000000000000000000e1");
+      evm.switchTo(OTHER_EVM);
       evm.release();
     }
-    for (let turn = 0; turn < 3; turn += 1) {
-      t.mock.timers.tick(4_000);
-      await settle();
-    }
+    for (let turn = 0; turn < 3; turn += 1) await tick(t, 4_000);
     const token = cfg.evmNetworks.ethereum.tokenContract.toLowerCase();
     assert.deepEqual(evm.sent.map(({ data, from, to }) => [data, from, to].map((each) => each.toLowerCase())), switches ? [] : [[approvalOf(0n), EVM.toLowerCase(), token]]);
     assert.equal(page.slots.sheet.open, false);

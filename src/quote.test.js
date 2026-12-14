@@ -3,19 +3,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { amountForInput, formatDuskPlain, formatLux } from "./format.js";
 import { duskEvmGasLimit } from "./evm-reads.js";
 import { buildQuote, duskEvmFeeMax, parseAmount, routeDuskFees } from "./quote.js";
+import { DUSKEVM } from "./test-helpers/kit.js";
+import { profile } from "./test-helpers/profiles.js";
 
-globalThis.__DUSK_BRIDGE_CONFIG__ = {
-  VITE_BRIDGE_PROFILE: "testnet",
-  VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID: "3".repeat(64),
-  VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID: "1".repeat(64),
-  VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "2".repeat(64),
-};
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
+const cfg = profile("testnet", DUSKEVM);
 const routes = Object.fromEntries(buildRoutes(cfg).map((route) => [route.mode, route]));
 const DUSK = 1_000_000_000n;
 const rows = (quote) => Object.fromEntries(quote.rows.map((row) => [row.key, [row.value, row.detail].filter(Boolean).join(" | ")]));

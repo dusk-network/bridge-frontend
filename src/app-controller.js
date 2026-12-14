@@ -1512,28 +1512,30 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   }
 
   /**
-   * How each route is reviewed and sent. `open` shows its review, each step
-   * as its wallet will be asked for it; `confirm` sends the step at hand. The
-   * two plain sends from Dusk differ only in their request, what Dusk
-   * Wallet's window shows of it, and how the wallet is asked.
+   * How each route is reviewed and sent (`openReview`, `confirmReview`).
+   * `parts` gives what its review adds to the card's: its steps, each as its
+   * wallet will be asked for it, or nothing while there's none to review yet.
+   * `prepare` reads or builds what the open review still waits for, and
+   * `confirm` sends the step at hand. The two plain sends from Dusk differ
+   * only in their request, what Dusk Wallet's window shows of it, and how the
+   * wallet is asked.
    */
+  const fromDusk = { confirm: confirmFromDusk, parts: ({ amount }) => ({ steps: [duskStep({ confirmLabel: `Send ${amount}`, title: "Send from Dusk" })] }), prepare: prepareFromDusk };
   const FLOWS = {
     "duskevm-deposit": {
-      confirm: confirmFromDusk,
+      ...fromDusk,
       lines: (request) => callLines(request, duskAccount(), "The DuskEVM bridge contract on Dusk."),
-      open: openFromDusk,
       request: ({ destination, ...rest }) => depositRequest({ ...rest, recipient: destination }),
       send: sendDuskContractCall,
     },
-    "duskevm-withdrawal": { confirm: confirmWithdrawal, open: openWithdrawalReview },
-    "hyperlane-in": { confirm: confirmHyperlaneIn, open: openHyperlaneIn },
-    "hyperlane-out": { confirm: confirmHyperlaneOut, open: openHyperlaneOut },
-    migration: { confirm: confirmMigration, open: openMigrationReview },
+    "duskevm-withdrawal": { confirm: confirmWithdrawal, parts: withdrawalParts },
+    "hyperlane-in": { confirm: confirmHyperlaneIn, parts: hyperlaneInParts, prepare: readHyperlaneIn },
+    "hyperlane-out": { confirm: confirmHyperlaneOut, parts: hyperlaneOutParts, prepare: prepareHyperlaneStep },
+    migration: { confirm: confirmMigration, parts: migrationParts },
     "service-transfer": {
-      confirm: confirmFromDusk,
+      ...fromDusk,
       // Through the bridge's own account, with the address it pays as the memo: the wallet shows both.
       lines: (request) => duskTransferLines({ chainId: cfg.dusk.chainId, from: duskAccount(), fromName: duskName(), to: request.to }),
-      open: openFromDusk,
       request: serviceTransferRequest,
       send: sendDuskTransfer,
     },
@@ -1558,6 +1560,11 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   /** A step Dusk Wallet is asked for once its request is built (`fillReview`). */
   const duskStep = (step) => ({ ready: false, wait: "Preparing…", walletName: "Dusk Wallet", ...step });
+
+  /** The step at hand, with what was read or built for it (`patch`): ready to confirm, unless that says it isn't. */
+  function stepReady(review, patch) {
+    review.steps[review.current] = { ...review.steps[review.current], ready: true, ...patch };
+  }
 
   /** An approval's step: the spender, which the wallet may not name, in full. */
   const approveStep = (what, step) => ({ confirmLabel: `Approve ${what}`, kind: "approve", title: `Approve exactly ${what}`, ...step });
@@ -1649,50 +1656,45 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       // Said in amber, blocking nothing: a bridge fee more than the amount, a busy network.
       warnings: [...feeNotes(quote), ...busyFor(route)],
     };
-    return flowOf(route).open(route, review, { amount: `${amountText} ${units.send}`, opener, quote, walletName: evmWalletName(state.evmState) });
+    const flow = flowOf(route);
+    const parts = flow.parts({ amount: `${amountText} ${units.send}`, quote, route, walletName: evmWalletName(state.evmState) }, review);
+    if (!parts) return;
+    const open = startReview({ ...review, ...parts }, opener);
+    await flow.prepare?.(open, route);
   }
 
-  function openMigrationReview(route, review, { amount, opener, walletName }) {
+  function migrationParts({ amount, route, walletName }, { amountLux }) {
     const network = route.from.id;
     const allowance = formReads.reads.migration?.allowanceWei ?? 0n;
-    const needsApproval = allowance < review.amountLux * WEI_PER_LUX;
+    const needsApproval = allowance < amountLux * WEI_PER_LUX;
     // An approval not used up is replaced by this one, not added to.
     const replaces = needsApproval ? replacedLine(allowance, tokenName(network)) : "";
     const step = { ready: true, walletName };
     const spender = { address: cfg.evmNetworks[network].migrationContract, name: "Dusk migration contract", network };
-    startReview(
-      {
-        ...review,
-        notes: replaces ? [replaces] : [],
-        steps: [
-          ...(needsApproval ? [approveStep(amount, { ...step, lines: approveLines({ cfg, network }), spender })] : []),
-          { ...step, confirmLabel: `Migrate ${amount}`, lines: migrateLines({ amountLux: review.amountLux, cfg, network }), title: "Migrate" },
-        ],
-      },
-      opener,
-    );
+    return {
+      notes: replaces ? [replaces] : [],
+      steps: [
+        ...(needsApproval ? [approveStep(amount, { ...step, lines: approveLines({ cfg, network }), spender })] : []),
+        { ...step, confirmLabel: `Migrate ${amount}`, lines: migrateLines({ amountLux, cfg, network }), title: "Migrate" },
+      ],
+    };
   }
 
-  function openWithdrawalReview(route, review, { amount, opener, quote, walletName }) {
-    startReview(
-      {
-        ...review,
-        // The gas limit and price caps its fee is the most of: what the wallet is asked for.
-        evmFees: { gas: quote.evmGasLimit, maxFeePerGas: quote.evmMaxFeePerGas, maxPriorityFeePerGas: quote.evmMaxPriorityFeePerGas },
-        // Of the withdrawal's three steps, the first.
-        stepOf: { at: 1, of: 3 },
-        steps: [{ confirmLabel: `Send ${amount}`, lines: withdrawLines({ cfg }), ready: true, title: `Send on ${networkName(cfg, route.from.id)}`, walletName }],
-        sub: "Then prove and claim on Dusk",
-      },
-      opener,
-    );
+  function withdrawalParts({ amount, quote, route, walletName }) {
+    return {
+      // The gas limit and price caps its fee is the most of: what the wallet is asked for.
+      evmFees: { gas: quote.evmGasLimit, maxFeePerGas: quote.evmMaxFeePerGas, maxPriorityFeePerGas: quote.evmMaxPriorityFeePerGas },
+      // Of the withdrawal's three steps, the first.
+      stepOf: { at: 1, of: 3 },
+      steps: [{ confirmLabel: `Send ${amount}`, lines: withdrawLines({ cfg }), ready: true, title: `Send on ${networkName(cfg, route.from.id)}`, walletName }],
+      sub: "Then prove and claim on Dusk",
+    };
   }
 
   /** A deposit to DuskEVM or a transfer to the bridge's account: the request is built now and sent as reviewed. */
-  async function openFromDusk(route, base, { amount, opener }) {
+  async function prepareFromDusk(review, route) {
     const { lines: linesOf, request: build } = flowOf(route);
-    const { destination } = base;
-    const review = startReview({ ...base, steps: [duskStep({ confirmLabel: `Send ${amount}`, title: "Send from Dusk" })] }, opener);
+    const { destination } = review;
     await fillReview(
       review,
       // At the price the page quoted: the review and the request say the same fee.
@@ -1702,7 +1704,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       },
       ({ lines, request }) => {
         review.request = request;
-        review.steps[0] = { ...review.steps[0], lines, ready: true };
+        stepReady(review, { lines });
         // The fee rows and the balance check at the request's price, so
         // Confirm waits if the balance no longer covers it.
         Object.assign(
@@ -1820,7 +1822,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       ({ claim, decoded, lines, request }) => {
         const { confirmLabel, lead } = shown(maxFee(request.gas), claim, decoded);
         Object.assign(review, { feeRows: lead.rows, lead, request });
-        review.steps[0] = { ...review.steps[0], confirmLabel, lines, ready: true };
+        stepReady(review, { confirmLabel, lines });
       },
     );
   }
@@ -1877,29 +1879,28 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   function showEvmReview(review, route, fee) {
     const { lines, ready, ...shown } = evmParts(route, review, fee);
     Object.assign(review, shown);
-    review.steps[0] = { ...review.steps[0], lines, ready };
+    stepReady(review, { lines, ready });
   }
 
   /**
    * The review of a Hyperlane transfer back to Dusk: one step in the EVM
    * wallet, ready once the delivery fee, and whether the route pays the
-   * reviewed account yet, are read for it; the fee is read again as it's
-   * sent.
+   * reviewed account yet, are read for it (`readHyperlaneIn`); the fee is
+   * read again as it's sent.
    */
-  async function openHyperlaneIn(route, base, { amount, opener, quote, walletName }) {
+  function hyperlaneInParts({ amount, quote, route, walletName }, base) {
     // Whether its account waits for a claim is said once read for it, not as the form read another.
     const { checks, feeRows } = evmParts(route, { ...base, registered: null }, quote.bridgeFeeWei ?? null);
-    const review = startReview(
-      {
-        ...base,
-        checks,
-        feeRows,
-        firstToAccount: false,
-        registered: null,
-        steps: [{ confirmLabel: `Send ${amount}`, ready: false, title: `Send on ${networkName(cfg, route.from.id)}`, wait: "Reading the fee…", walletName }],
-      },
-      opener,
-    );
+    return {
+      checks,
+      feeRows,
+      firstToAccount: false,
+      registered: null,
+      steps: [{ confirmLabel: `Send ${amount}`, ready: false, title: `Send on ${networkName(cfg, route.from.id)}`, wait: "Reading the fee…", walletName }],
+    };
+  }
+
+  async function readHyperlaneIn(review, route) {
     const recipientHash = duskRecipientHash(review.destination);
     await fillReview(
       review,
@@ -1922,13 +1923,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
    * amount yet. Each step's request is built after its checks, once the step
    * before it is in a block, and is what's sent.
    */
-  async function openHyperlaneOut(route, base, { amount, opener, quote }) {
+  function hyperlaneOutParts({ amount, quote, route }) {
     // Whether an approval comes first isn't known until the route's allowance is read: no review before.
-    if (quote.steps === null) return;
+    if (quote.steps === null) return null;
     // The route that an approval lets take the amount, in full: the security check of an approval.
     const spender = { address: route.hyperlane.dusk.route, name: `the bridge's ${route.token.symbol} route` };
-    const steps = [...(quote.steps === 2 ? [duskStep(approveStep(amount, { spender }))] : []), duskStep({ confirmLabel: `Send ${amount}`, title: "Send from Dusk" })];
-    await prepareHyperlaneStep(startReview({ ...base, steps }, opener), route);
+    return { steps: [...(quote.steps === 2 ? [duskStep(approveStep(amount, { spender }))] : []), ...fromDusk.parts({ amount }).steps] };
   }
 
   /** What a Hyperlane request from Dusk is built from, and built again from as it's sent: at the reviewed request's gas price. */
@@ -1956,7 +1956,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       },
       ({ call, lines, request }) => {
         review.request = request;
-        review.steps[review.current] = { ...review.steps[review.current], call, lines, ready: true };
+        stepReady(review, { call, lines });
         // The fee rows and the checks at the request's own fee and price, the approval's too.
         Object.assign(review, hyperlaneReviewAt(route, review, request));
       },
@@ -2059,7 +2059,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   function showClaim(review, route, { call, request }) {
     const { step, ...shown } = claimView(route, { account: review.claimFor, maxLux: maxFee(request.gas), pending: request.pending, signer: review.signer.account });
     Object.assign(review, shown, { request });
-    review.steps[0] = { ...review.steps[0], ...step, call, ready: true };
+    stepReady(review, { ...step, call });
   }
 
   /**
@@ -2675,6 +2675,23 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     if (words.length) announce(words.join(" "));
   }
 
+  /** Draws the card with `patch` on its form, and focus in the recipient's field. */
+  function editRecipient(patch) {
+    Object.assign(state.form, patch);
+    renderMain();
+    root.querySelector("#recipient")?.focus();
+  }
+
+  /** What the card offers in place of the typed recipient (`offer`) goes in the field, and is looked at as if typed. */
+  function takeRecipient(offer) {
+    const value = typedRecipient(formRoute())?.[offer];
+    if (!value) return;
+    editRecipient({ recipientInput: value });
+    loadGasSoon();
+    lookUpRecipientName();
+    lookUpRecipientCode();
+  }
+
   function backToAssets() {
     const menu = state.form?.menu;
     if (!menu?.asset || pickerAsset(menu.side)) return;
@@ -2820,12 +2837,9 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         const route = formRoute();
         const open = route && approvalOpen(route);
         if (!open?.finishLux) return undefined;
-        state.form.amount = amountForInput(open.finishLux);
+        fillAmount(amountForInput(open.finishLux));
         state.form.approvalNote = "";
-        const input = root.querySelector("#amount");
-        if (input) input.value = state.form.amount;
         refreshForm();
-        loadGasSoon();
         return openReview(target);
       },
       "approval-revoke": () => openRevokeReview(target),
@@ -2848,32 +2862,11 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       "open-about": () => openSheet("contracts", target),
       "open-contracts": () => openSheet("contracts", target),
       "open-network": () => openSheet("network", target),
-      "recipient-edit": () => {
-        state.form.recipientEditing = true;
-        renderMain();
-        root.querySelector("#recipient")?.focus();
-      },
+      "recipient-edit": () => editRecipient({ recipientEditing: true }),
       // Only the capitals were off: the address with its checksum's capitals.
-      "recipient-fix": () => {
-        const fix = typedRecipient(formRoute())?.fix;
-        if (!fix) return;
-        state.form.recipientInput = fix;
-        renderMain();
-        root.querySelector("#recipient")?.focus();
-        loadGasSoon();
-        lookUpRecipientCode();
-      },
+      "recipient-fix": () => takeRecipient("fix"),
       // "Did you mean alice.dusk?": the name goes in the field and is looked up.
-      "recipient-suggest": () => {
-        const name = typedRecipient(formRoute())?.suggest;
-        if (!name) return;
-        state.form.recipientInput = name;
-        renderMain();
-        root.querySelector("#recipient")?.focus();
-        lookUpRecipientName();
-        lookUpRecipientCode();
-        loadGasSoon();
-      },
+      "recipient-suggest": () => takeRecipient("suggest"),
       "recipient-reset": () => {
         state.form.recipientInput = "";
         state.form.recipientEditing = false;
@@ -2932,12 +2925,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
         motion.turn();
         root.querySelector('[data-action="flip"]')?.focus();
       },
-      settings: () => {
-        state.form.recipientEditing = true;
-        state.form.routeOpen = true;
-        renderMain();
-        root.querySelector("#recipient")?.focus();
-      },
+      settings: () => editRecipient({ recipientEditing: true, routeOpen: true }),
       "withdrawal-finalize": () => openActionReview(target.dataset.id, "finalize", target),
       "withdrawal-prove": () => openActionReview(target.dataset.id, "prove", target),
     };

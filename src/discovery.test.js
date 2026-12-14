@@ -10,9 +10,6 @@ import { networks } from "@dusk-network/networks";
 import { decodeBase58 } from "@dusk-network/networks/account";
 import { encodeDepositArgs, evmAddressOf } from "@dusk-network/networks/duskevm";
 
-// Two accounts the networks' files name: the BSC and the Sepolia bridge accounts.
-const MAINNET_BSC_BRIDGE_ACCOUNT = networks.mainnet.routes.services[0].account;
-const TESTNET_REGGIO_BRIDGE_ACCOUNT = networks.testnet.routes.services[0].account;
 import { saveActivity } from "./activity.js";
 import {
   createDiscovery,
@@ -24,8 +21,8 @@ import {
   shownFor,
   stateKey,
 } from "./discovery.js";
+import { ACCOUNT, MAINNET_BSC_BRIDGE_ACCOUNT, TESTNET_REGGIO_BRIDGE_ACCOUNT } from "./test-helpers/kit.js";
 
-const ACCOUNT = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
 const OTHER = MAINNET_BSC_BRIDGE_ACCOUNT;
 const BRIDGE = "2257e5f8ff49cf7c9704a14ca35acbf48eb7ade11a079d98d5cd5655eea1b31d";
 const TRANSFER = `01${"0".repeat(62)}`;

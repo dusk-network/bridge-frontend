@@ -5,23 +5,9 @@ import { networks } from "@dusk-network/networks";
 
 import { contractGroups } from "./contracts.js";
 import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { bridgeTasks, chainName, linkedRoute, networkName, networkNames, routeTitle, routeUnits, tokenName } from "./names.js";
-
-const DUSKEVM = {
-  VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID: "3".repeat(64),
-  VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID: "1".repeat(64),
-  VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "2".repeat(64),
-};
-
-function profile(name, extra = {}) {
-  globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: name, ...extra };
-  try {
-    return loadConfig();
-  } finally {
-    delete globalThis.__DUSK_BRIDGE_CONFIG__;
-  }
-}
+import { DUSKEVM } from "./test-helpers/kit.js";
+import { profile } from "./test-helpers/profiles.js";
 
 test("each chain has one name per network", () => {
   assert.deepEqual(

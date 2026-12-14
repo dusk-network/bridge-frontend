@@ -3,24 +3,12 @@ import test from "node:test";
 
 import { assetChoices, cardRoute, choosePair, defaultPair, entryRoutes, fixedSide, flipRoute, followsWallets, handedOverRecipient, onlyAsset, onlyNetwork, primaryButton, routeBetween, routeFamily, tokenOf } from "./bridge-card.js";
 import { buildRoutes } from "./bridge-routes.js";
-import { loadConfig } from "./config.js";
 import { bridgeTasks, networkName } from "./names.js";
 import { parseLocation } from "./permalink.js";
 import { entryLine } from "./views.js";
+import { DUSKEVM } from "./test-helpers/kit.js";
+import { profile } from "./test-helpers/profiles.js";
 
-function profile(name, extra = {}) {
-  globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: name, ...extra };
-  try {
-    return loadConfig();
-  } finally {
-    delete globalThis.__DUSK_BRIDGE_CONFIG__;
-  }
-}
-const DUSKEVM = {
-  VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID: "3b".repeat(32),
-  VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID: "22".repeat(32),
-  VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "14".repeat(32),
-};
 const testnet = profile("testnet", DUSKEVM);
 // The same, with the Sepolia routes running again.
 const running = profile("testnet", { ...DUSKEVM, VITE_PAUSED_ROUTES: "none" });

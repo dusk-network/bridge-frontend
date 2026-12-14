@@ -4,7 +4,6 @@ import test from "node:test";
 
 import { decodeBase58 } from "@dusk-network/networks/account";
 
-import { loadConfig } from "./config.js";
 import { createDriverLoader, toHex } from "./data-driver.js";
 import { sendDuskContractCall, useDuskWallet } from "./dusk-wallet.js";
 import { NOT_AN_EVM_RECIPIENT, U64_MAX, duskRecipientHash } from "./hyperlane.js";
@@ -12,18 +11,13 @@ import { NOTHING_TO_CLAIM, NOT_CARRIED, approveRequest, claimRequest, transferRe
 import { MAILBOX_FULL, ROUTE_NOT_AS_BOOKED } from "./hyperlane-reads.js";
 import { duskCallLines, transferRemoteLines } from "./wallet-lines.js";
 import { amountsIn, byLabel } from "./pages.fixtures.js";
+import { ACCOUNT as OTHER, LIVE_ACCOUNT as SENDER, LIVE_EVM as EVM } from "./test-helpers/kit.js";
+import { T, cfg } from "./test-helpers/profiles.js";
 
-globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
-const cfg = loadConfig();
-delete globalThis.__DUSK_BRIDGE_CONFIG__;
-const T = Object.fromEntries(cfg.hyperlane.tokens.map((token) => [token.symbol, token]));
 const loadDriver = createDriverLoader({ fetch: async (url) => new Response(await readFile(new URL(`../public${url}`, import.meta.url))) });
 
 const DUSK = 1_000_000_000n;
 const FEE = 16_876_000_000n;
-const SENDER = "xGX8tZ9zvamEVKM9vb8GeUQ3xihLd7fQP4w3RSZMD1R61YasXZsgRYRmjStAePvqd4ykZ3mGQhk76e4rvRQ35U2fdS1NGJEvxzKYjB8fD9zShiYphcMmgL6LowdnTzQjkw9";
-const OTHER = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
-const EVM = "0x8A51d0619286d937699D85c1a2c88D67A5a1B75d";
 
 /** The node and the routes as a transfer finds them, each read counted. */
 function chain(patch = {}) {

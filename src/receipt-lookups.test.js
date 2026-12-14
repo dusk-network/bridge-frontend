@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { NOT_FOUND, createReceiptLookups } from "./receipt-lookups.js";
-
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+import { settle } from "./test-helpers/kit.js";
 
 function setup(answers) {
   const calls = [];
