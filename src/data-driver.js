@@ -1,7 +1,7 @@
 // A contract's data-driver WASM: JSON in, rkyv bytes out, and back. Each is
 // loaded from the app's own files, checked against its pinned hash first.
 
-import { loadWasmDataDriver } from "@dusk/connect";
+import { createDriverCache, loadWasmDataDriver } from "@dusk/connect";
 
 export function toHex(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
@@ -46,26 +46,13 @@ export async function loadDataDriver(bytes) {
 }
 
 /**
- * Loads each driver once, from the app's own files, and refuses one whose
- * SHA-256 differs from the pinned value.
+ * Loads each driver once, from the app's own files, as Dusk Connect's driver
+ * cache does: none runs unless `sha256` is a 64-hex-digit pin matching the
+ * fetched WASM (missing, empty or malformed pins fail closed). Failed fetches,
+ * digest mismatches and instantiation errors are evicted so the next call
+ * tries again; optional `init()` errors are ignored once instantiated.
  */
 export function createDriverLoader({ fetch = globalThis.fetch } = {}) {
-  const cache = new Map();
-  return function load(url, sha256) {
-    const key = `${url}#${sha256}`;
-    if (!cache.has(key)) {
-      const pending = (async () => {
-        const response = await fetch(url);
-        if (!response.ok)
-          throw new Error(`The data driver ${url} is unavailable.`);
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (sha256 && (await sha256Hex(bytes)) !== sha256.toLowerCase())
-          throw new Error(`The data driver ${url} doesn't match its pinned hash.`);
-        return loadDataDriver(bytes);
-      })();
-      pending.catch(() => cache.delete(key));
-      cache.set(key, pending);
-    }
-    return cache.get(key);
-  };
+  const drivers = createDriverCache();
+  return (url, sha256) => drivers.get(url, { fetch, sha256: sha256 ?? "" });
 }

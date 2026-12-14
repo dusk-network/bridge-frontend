@@ -16,6 +16,8 @@ const mainnet = profile("mainnet");
 const routes = (cfg) => buildRoutes(cfg);
 const byId = (cfg, id) => routes(cfg).find((route) => route.id === id);
 const text = (cfg, id, timing) => routeTimeText(routeTime(byId(cfg, id), cfg, timing));
+// Testnet with its BSC test chain's times cleared: routes with no time known.
+const untimed = profile("testnet", { ...DUSKEVM, VITE_BSC_MIGRATION_SECONDS: "none", VITE_SERVICE_BRIDGE_DELAY_SECONDS: "none" });
 // What DuskEVM testnet's chains said on 27 Oct 2026.
 const CHAIN = Object.freeze({
   deposit: { lagSeconds: 35 },
@@ -27,10 +29,13 @@ test("each network has its own times, and another network's never stands in", ()
   assert.equal(text(mainnet, "ethereum-to-dusk"), "~70 min");
   assert.equal(text(mainnet, "bsc-to-dusk"), "~1 hour");
   assert.equal(text(mainnet, "dusk-to-bsc"), "~10 hours");
-  // Testnet: its deposits as configured; its payouts by testnet workers have no time.
+  // Testnet: its deposits and its BSC test chain's routes as its file says (30 and 60 seconds).
   assert.equal(text(testnet, "dusk-to-dusk-evm"), "~1 min");
-  assert.equal(text(testnet, "ethereum-to-dusk"), "");
-  assert.equal(text(testnet, "dusk-to-ethereum"), "");
+  assert.equal(text(testnet, "bsc-to-dusk"), "~1 min");
+  assert.equal(text(testnet, "dusk-to-bsc"), "~1 min");
+  // Cleared, they have none.
+  assert.equal(text(untimed, "bsc-to-dusk"), "");
+  assert.equal(text(untimed, "dusk-to-bsc"), "");
   // Mainnet has no DuskEVM yet. Without a time of its own, DuskEVM's is only what its chains say.
   assert.equal(byId(mainnet, "dusk-to-dusk-evm"), undefined);
   const cleared = profile("testnet", { ...DUSKEVM, VITE_DUSKEVM_DEPOSIT_SECONDS: "none" });
@@ -95,7 +100,7 @@ test("a transfer is due from a minute before its usual time until five minutes a
   assert.deepEqual([0, 360, 361].map((seconds) => due(payout, minute, seconds)), [true, true, false]);
   assert.equal(due(payout, minute, 30, { createdAt: new Date(sent).toISOString(), sourceAt: undefined }), true);
   // Without a usual time, or for a withdrawal, which arrives as it's claimed, never.
-  assert.equal(due(byId(testnet, "dusk-to-ethereum"), testnet, 60), false);
+  assert.equal(due(byId(untimed, "dusk-to-bsc"), untimed, 60), false);
   const withdrawal = byId(testnet, "dusk-evm-to-dusk");
   assert.equal(arrivalDue(withdrawal, { seconds: 60 }, entry, sent + 60_000), false);
 });
@@ -142,10 +147,10 @@ test("every page says the same time for the same route", () => {
   // The proof's review says it in its When row.
   assert.match(actionLead("prove", {}, { maturity: view.time.maturity, maxLux: 1n }).rows.find((row) => row.key === "when").value, exactly("7 days"));
   // Unknown on this network: no time anywhere, the review's checks included.
-  const unknown = pages(testnet, byId(testnet, "dusk-to-ethereum"), {});
+  const unknown = pages(untimed, byId(untimed, "dusk-to-bsc"), {});
   assert.deepEqual([unknown.quote, unknown.receipt], ["", ""]);
   for (const line of [unknown.card, unknown.activity]) assert.doesNotMatch(line, DURATION);
-  const checks = reviewChecks(byId(testnet, "dusk-to-ethereum"), { cfg: testnet, destination: "0x1", duskAccount: "a", evm: {}, quote: buildQuote(byId(testnet, "dusk-to-ethereum"), "10", { cfg: testnet }), reads: {} });
+  const checks = reviewChecks(byId(untimed, "dusk-to-bsc"), { cfg: untimed, destination: "0x1", duskAccount: "a", evm: {}, quote: buildQuote(byId(untimed, "dusk-to-bsc"), "10", { cfg: untimed }), reads: {} });
   assert.ok(checks.every((check) => !DURATION.test(check.html)));
 });
 

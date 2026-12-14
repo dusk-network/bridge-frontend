@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { accountToRawKey } from "@dusk-network/networks/account";
+import { accountToRawKey } from "@dusk-network/app-core/account";
 import { encodeAbiParameters, encodeFunctionResult, pad, toEventSelector } from "viem";
 
 import { createDriverLoader, fromHex, toHex } from "./data-driver.js";
@@ -73,7 +73,7 @@ test("a route is checked against the book before anything is signed: where it se
     await reads.checkMailbox(token, 16_876_000_000n);
   }
   // Every query is rkyv bytes: the node refuses them as text.
-  assert.ok(asked.every((each) => each.headers["content-type"] === "application/octet-stream"));
+  assert.ok(asked.every((each) => new Headers(each.headers).get("content-type") === "application/octet-stream"));
   // The router is asked for Sepolia's domain, a little-endian u32.
   assert.equal(asked.find((each) => each.fnName === "enrolled_router").args, "a736aa00");
 

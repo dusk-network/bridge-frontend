@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { networks } from "@dusk-network/networks";
-import { decodeBase58 } from "@dusk-network/networks/account";
+import { decodeBase58 } from "@dusk-network/app-core/account";
 import { encodeDuskExternalAssetRecipient, hashWithdrawal } from "@dusk/evm-sdk";
 import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi } from "viem";
 

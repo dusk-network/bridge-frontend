@@ -1,11 +1,11 @@
-import { TRANSFER_GAS } from "@dusk-network/networks/gas";
+import { TRANSFER_GAS } from "@dusk-network/app-core/gas";
 import { formatUnits } from "viem";
 import { config } from "./config.js";
 import { gasAtNodePrice } from "./gas.js";
 import { normalizeEvmAddress } from "./validation.js";
 
 /**
- * Dusk -> BSC (or Sepolia on testnet): a public transfer to the operated
+ * Dusk -> BSC (and the BSC test chain on testnet): a public transfer to the operated
  * bridge account, with the EVM destination as the memo. The bridge pays out
  * the amount minus its fee to that address. With the node, the transfer
  * carries the wallet's public-transfer gas limit at the node's price, the one

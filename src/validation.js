@@ -1,4 +1,4 @@
-import { isAccount } from "@dusk-network/networks/account";
+import { isAccount } from "@dusk-network/app-core/account";
 import { getAddress, isAddress } from "viem";
 
 /**

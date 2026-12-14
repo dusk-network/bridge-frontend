@@ -22,12 +22,15 @@ const { connectedProofSubmitter, proofSubmitterFor } = await import("./services.
 const { OUTCOME_UNKNOWN_ERROR, html } = await import("./transfer-view.js");
 const cfg = loadConfig();
 delete globalThis.__DUSK_BRIDGE_CONFIG__;
+// Loaded once the page's settings are read: it sets and clears its own.
+const { withSepoliaRoutes } = await import("./test-helpers/profiles.js");
 const routes = buildRoutes(cfg);
 
 const EVM = "0x75685f9D88749B583732B40d56fe007cD404b72D";
-// An EVM account the page's wallet isn't on until it switches, and Sepolia, as a wallet names it.
+// An EVM account the page's wallet isn't on until it switches, and Sepolia and testnet's BSC test chain, as a wallet names them.
 const OTHER_EVM = "0x00000000000000000000000000000000000000e1";
 const SEPOLIA = "0xaa36a7";
+const BSC_TEST = "0xb6111";
 const SENT_AT = Date.parse("2026-11-20T09:00:00Z");
 
 // USDd held on Dusk for an account this page knows only by its hash: anyone can claim it for it.
@@ -263,7 +266,8 @@ const pickerTitle = (slots) => textOf(partsOf(slots.main.innerHTML, "netmenu-t")
 
 test("the asset picker explains route choices and only switches to an enabled route", async (t) => {
   const paused = "dusk-to-sepolia-eurd";
-  const bridgeRoutes = buildRoutes({ ...cfg, pausedRoutes: [...cfg.pausedRoutes, paused] });
+  // Sepolia's own DUSK routes beside Hyperlane's DUSK there, as testnet had them, paused with EURd's way out.
+  const bridgeRoutes = buildRoutes(withSepoliaRoutes({ VITE_PAUSED_ROUTES: `ethereum-to-dusk,dusk-to-ethereum,${paused}` }));
   const times = { ...services.times, get: () => ({ deposit: { lagSeconds: 290 } }) };
   const { root, slots } = await openPage(t, "#/move/dusk-to-dusk-evm", [], { bridgeRoutes, network: { ...services, times } });
   const press = (action, data, attributes) => root.press({ action, ...data }, { attributes, inPicker: true });
@@ -363,11 +367,11 @@ test("a network with one asset opens its picker on the networks, and a side with
   // No assets to go back to: Escape closes it.
   keydown("Escape", { inPicker: true });
   assert.equal(pickerTitle(slots), "");
-  // Hyperlane's DUSK on Sepolia says so, as Sepolia's ERC20 DUSK is DUSK there too.
+  // Hyperlane's DUSK is the only DUSK on testnet's Sepolia: nothing to tell it from.
   await press("open-menu", { side: "to" });
   await press("pick-net", { route: "dusk-to-sepolia" });
-  assert.match(slots.main.innerHTML, /aria-label="To: DUSK on Sepolia, via Hyperlane\./u);
-  assert.equal(textOf(partsOf(slots.main.innerHTML, "tok-network")[1]), "on Sepolia · Hyperlane");
+  assert.match(slots.main.innerHTML, /aria-label="To: DUSK on Sepolia\. Choose/u);
+  assert.equal(textOf(partsOf(slots.main.innerHTML, "tok-network")[1]), "on Sepolia");
   // DuskEVM's one way is to Dusk: To is what it is.
   await go("#/move/dusk-evm-to-dusk");
   assert.match(slots.main.innerHTML, /data-side="from"/u);
@@ -1043,7 +1047,7 @@ test("Max worked out on one EVM account is worked out afresh for another, with i
 });
 
 test("an approval mined after its review closed leaves the card knowing it's approved: the review again asks for the migration alone", async (t) => {
-  // Sepolia's RPC, as this page reads it: a call goes through, and the approval's receipt waits until the test lets it come.
+  // The BSC test chain's RPC, as this page reads it: a call goes through, and the approval's receipt waits until the test lets it come.
   let mined = false;
   let receipt = () => {};
   const original = globalThis.fetch;
@@ -1053,7 +1057,7 @@ test("an approval mined after its review closed leaves the card knowing it's app
         if (!mined) await new Promise((resolve) => (receipt = resolve));
         return { id, jsonrpc: "2.0", result: { blockHash: `0x${"cd".repeat(32)}`, blockNumber: "0x10", logs: [], status: "0x1", transactionHash: params[0], transactionIndex: "0x0" } };
       }
-      const result = { eth_blockNumber: "0x10", eth_call: `0x${"1".padStart(64, "0")}`, eth_chainId: "0xaa36a7" }[method] ?? null;
+      const result = { eth_blockNumber: "0x10", eth_call: `0x${"1".padStart(64, "0")}`, eth_chainId: BSC_TEST }[method] ?? null;
       return { id, jsonrpc: "2.0", result };
     };
     const calls = JSON.parse(body);
@@ -1062,14 +1066,14 @@ test("an approval mined after its review closed leaves the card knowing it's app
   t.after(() => {
     globalThis.fetch = original;
   });
-  const evm = evmWallet(t, EVM, { chainId: "0xaa36a7" });
+  const evm = evmWallet(t, EVM, { chainId: BSC_TEST });
   const dusk = duskSender(ACCOUNT);
-  // ERC20 DUSK on Sepolia, nothing approved until the approval is mined.
+  // BEP20 DUSK on the BSC test chain, nothing approved until the approval is mined.
   const evmReads = {
     migrationGas: async () => ({ approve: 46_000n, migrate: 70_000n }),
     migrationState: async () => ({ allowanceWei: mined ? 10n ** 18n : 0n, balanceWei: 10n ** 21n, gasCoinWei: 10n ** 17n, gasPriceWei: 1_000_000_000n }),
   };
-  const { root, slots } = await openPage(t, "#/move/ethereum-to-dusk", [], { clock: true, network: { ...services, evmReads }, wallet: dusk.wallet });
+  const { root, slots } = await openPage(t, "#/move/bsc-to-dusk", [], { clock: true, network: { ...services, evmReads }, wallet: dusk.wallet });
   await review(t, { root });
   t.mock.timers.tick(600);
   await root.press({ action: "confirm" });
@@ -1666,10 +1670,10 @@ const word = (value) => `0x${BigInt(value).toString(16).padStart(64, "0")}`;
 const MINED = { blockHash: `0x${"cd".repeat(32)}`, blockNumber: "0x10", logs: [], status: "0x1", transactionIndex: "0x0" };
 
 /** What the EVM wallet is asked for where the migration contract may take `wei`, and no more. */
-const approvalOf = (wei) => `0x095ea7b3${word(cfg.evmNetworks.ethereum.migrationContract).slice(2)}${word(wei).slice(2)}`.toLowerCase();
+const approvalOf = (wei) => `0x095ea7b3${word(cfg.evmNetworks.bsc.migrationContract).slice(2)}${word(wei).slice(2)}`.toLowerCase();
 
-/** Sepolia's RPC as the migration asks it: every call goes through and every transaction is mined, with `allowance` left. */
-function sepoliaRpc(t, allowance) {
+/** An EVM chain's RPC as a migration or a Hyperlane transfer asks it: every call goes through and every transaction is mined, with `allowance` left. */
+function evmRpc(t, allowance) {
   const original = globalThis.fetch;
   globalThis.fetch = async (_url, { body }) => {
     const answer = ({ id, method, params }) => {
@@ -1711,16 +1715,16 @@ test("each route sends its own request, and keeps the transfer with its accounts
     migrationGas: async () => ({ approve: 46_000n, migrate: 70_000n }),
     migrationState: async () => ({ allowanceWei: 0n, balanceWei: 10n ** 21n, gasCoinWei: 10n ** 17n, gasPriceWei: 1_000_000_000n }),
   };
-  sepoliaRpc(t, () => 0n);
+  evmRpc(t, () => 0n);
   const DUSK_HASH = "cd".repeat(32);
   const EVM_HASH = `0x${"ab".repeat(32)}`;
   const cases = {
     "dusk-evm-to-dusk": { chainId: "0x2e9", kept: { destination: ACCOUNT, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM, stage: "submitted" }, sends: [cfg.duskEvm.predeploys.l2StandardBridge] },
     "dusk-to-dusk-evm": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: ["contract_call depositETHToWithValue"] },
-    "dusk-to-ethereum": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: [`transfer ${cfg.service.account} ${EVM}`] },
+    "dusk-to-bsc": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: [`transfer ${cfg.service.account} ${EVM}`] },
     "dusk-to-sepolia": { kept: { destination: EVM, hash: DUSK_HASH, parties: [ACCOUNT, EVM], scanFrom: "1", sender: ACCOUNT }, sends: ["contract_call transfer_remote"] },
     // Approved first: the approval is kept with the migration it's for.
-    "ethereum-to-dusk": { chainId: SEPOLIA, first: approvalOf(5n * 10n ** 18n), kept: { approvalHash: EVM_HASH, destination: ACCOUNT, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.evmNetworks.ethereum.tokenContract, cfg.evmNetworks.ethereum.migrationContract] },
+    "bsc-to-dusk": { chainId: BSC_TEST, first: approvalOf(5n * 10n ** 18n), kept: { approvalHash: EVM_HASH, destination: ACCOUNT, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.evmNetworks.bsc.tokenContract, cfg.evmNetworks.bsc.migrationContract] },
     // The route has never paid this account: its first transfer waits for a claim.
     "sepolia-to-dusk": { chainId: SEPOLIA, kept: { destination: ACCOUNT, firstToAccount: true, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.hyperlane.tokens.find((token) => token.native).evm.token] },
   };
@@ -1730,7 +1734,8 @@ test("each route sends its own request, and keeps the transfer with its accounts
     const network = { ...depositServices, evmReads, hyperlane: hyperlaneReads(), node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
     const page = await openPage(t, `#/move/${route}`, [], { bridgeRoutes: everyRoute, clock: true, network, wallet: dusk.wallet });
     await review(t, page, "5");
-    for (const _ of chainId === SEPOLIA ? sends : [1]) {
+    // The migration's approval and its migration, each confirmed; one request otherwise.
+    for (const _ of first ? sends : [1]) {
       await confirm(t, page);
       for (let turn = 0; turn < 3; turn += 1) await tick(t, 4_000);
     }
@@ -1751,7 +1756,7 @@ test("each route sends its own request, and keeps the transfer with its accounts
 test("a delivery fee that moved since the review is shown on it, and nothing goes to the EVM wallet until it's confirmed again", async (t) => {
   const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
   // Sent, it's followed until it's mined: by this RPC, not Sepolia's own.
-  sepoliaRpc(t, () => 0n);
+  evmRpc(t, () => 0n);
   let native = 7n;
   const network = { ...depositServices, hyperlane: hyperlaneReads({ transferCharge: async () => ({ native, token: 0n }) }) };
   const page = await openPage(t, "#/move/sepolia-to-dusk", [], { clock: true, network });
@@ -1770,11 +1775,11 @@ test("a delivery fee that moved since the review is shown on it, and nothing goe
 
 test("a revoke asks the EVM wallet for an approval of 0 from the account it was reviewed for, and for nothing once that switched", async (t) => {
   for (const switches of [false, true]) {
-    const evm = evmWallet(t, EVM, { chainId: SEPOLIA });
+    const evm = evmWallet(t, EVM, { chainId: BSC_TEST });
     const state = () => ({ allowanceWei: evm.sent.length ? 0n : 10n ** 18n, balanceWei: 10n ** 21n, gasCoinWei: 10n ** 17n, gasPriceWei: 1_000_000_000n });
-    sepoliaRpc(t, () => state().allowanceWei);
+    evmRpc(t, () => state().allowanceWei);
     const evmReads = { migrationGas: async () => ({ approve: 46_000n, migrate: 70_000n }), migrationState: async () => state(), revokeGas: async () => 46_000n };
-    const page = await openPage(t, "#/move/ethereum-to-dusk", [], { bridgeRoutes: everyRoute, clock: true, network: { ...services, evmReads } });
+    const page = await openPage(t, "#/move/bsc-to-dusk", [], { bridgeRoutes: everyRoute, clock: true, network: { ...services, evmReads } });
     await settle();
     await page.root.press({ action: "approval-revoke" });
     assert.match(page.slots.sheet.innerHTML, /Revoke the approval|Revoke approval/u);
@@ -1787,7 +1792,7 @@ test("a revoke asks the EVM wallet for an approval of 0 from the account it was 
       evm.release();
     }
     for (let turn = 0; turn < 3; turn += 1) await tick(t, 4_000);
-    const token = cfg.evmNetworks.ethereum.tokenContract.toLowerCase();
+    const token = cfg.evmNetworks.bsc.tokenContract.toLowerCase();
     assert.deepEqual(evm.sent.map(({ data, from, to }) => [data, from, to].map((each) => each.toLowerCase())), switches ? [] : [[approvalOf(0n), EVM.toLowerCase(), token]]);
     assert.equal(page.slots.sheet.open, false);
     assert.equal(page.slots.main.innerHTML.includes("The approval is revoked."), !switches);

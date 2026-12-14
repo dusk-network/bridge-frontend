@@ -3,8 +3,8 @@
 // writes the HTML.
 
 import { transferLedger } from "@dusk-network/app-core/bridge";
-import { claimAfterProving, claimText } from "@dusk-network/networks/duskevm";
-import { aboutTime, durationWords, formatEvmAddress } from "@dusk-network/networks/format";
+import { claimAfterProving, claimText } from "@dusk-network/app-core/duskevm";
+import { aboutTime, durationWords, formatEvmAddress } from "@dusk-network/app-core/format";
 
 import { explorerAddressUrl } from "./contracts.js";
 import { groupTransfers, shownFor } from "./discovery.js";

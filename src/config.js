@@ -5,7 +5,7 @@
 // Vite env at build time or from `window.__DUSK_BRIDGE_CONFIG__` at runtime.
 
 import { networks, routes } from "@dusk-network/networks";
-import { evmAddressOf } from "@dusk-network/networks/duskevm";
+import { evmAddressOf } from "@dusk-network/app-core/duskevm";
 
 import { hyperlaneConfig } from "./hyperlane.js";
 

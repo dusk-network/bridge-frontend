@@ -5,7 +5,7 @@
 // and it checks the lens's driver and every reply against the release. The
 // check that a name's account is a valid key loads only for a typed name.
 
-import { decodeBase58 } from "@dusk-network/networks/account";
+import { decodeBase58 } from "@dusk-network/app-core/account";
 
 /** How long a name's account is kept before it's read again. */
 const NAME_KEPT_MS = 60_000;

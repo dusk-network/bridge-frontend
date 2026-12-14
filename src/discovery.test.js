@@ -7,8 +7,8 @@ import { encodeAbiParameters, pad } from "viem";
 import { ETH_BRIDGE_INITIATED_TOPIC } from "@dusk-network/app-core/duskevm-withdrawals";
 import { createArchive } from "@dusk-network/app-core/history";
 import { networks } from "@dusk-network/networks";
-import { decodeBase58 } from "@dusk-network/networks/account";
-import { encodeDepositArgs, evmAddressOf } from "@dusk-network/networks/duskevm";
+import { decodeBase58 } from "@dusk-network/app-core/account";
+import { encodeDepositArgs, evmAddressOf } from "@dusk-network/app-core/duskevm";
 
 import { saveActivity } from "./activity.js";
 import {
@@ -21,7 +21,7 @@ import {
   shownFor,
   stateKey,
 } from "./discovery.js";
-import { ACCOUNT, MAINNET_BSC_BRIDGE_ACCOUNT, TESTNET_REGGIO_BRIDGE_ACCOUNT } from "./test-helpers/kit.js";
+import { ACCOUNT, MAINNET_BSC_BRIDGE_ACCOUNT, TESTNET_BSC_BRIDGE_ACCOUNT } from "./test-helpers/kit.js";
 
 const OTHER = MAINNET_BSC_BRIDGE_ACCOUNT;
 const BRIDGE = "2257e5f8ff49cf7c9704a14ca35acbf48eb7ade11a079d98d5cd5655eea1b31d";
@@ -32,13 +32,13 @@ const h = (n) => n.toString(16).padStart(64, "0");
 
 const cfg = {
   duskEvm: { enabled: true, l1StandardBridgeContractId: BRIDGE, predeploys: { l2StandardBridge: "0x4200000000000000000000000000000000000010" } },
-  // Testnet, with OTHER paying Sepolia's migrations out, as a deployment can set it.
+  // Testnet, with OTHER paying its BSC test chain migrations out, as a deployment can set it.
   network: {
     ...networks.testnet,
     routes: { ...networks.testnet.routes, migrations: networks.testnet.routes.migrations.map((route) => ({ ...route, payoutAccount: OTHER })) },
   },
   profile: "testnet",
-  service: { account: TESTNET_REGGIO_BRIDGE_ACCOUNT, feeLux: 1_000_000_000n, network: "ethereum" },
+  service: { account: TESTNET_BSC_BRIDGE_ACCOUNT, feeLux: 1_000_000_000n, network: "bsc" },
 };
 
 // Shaped like the archive's own answers (testnet, 26 Oct).
@@ -53,7 +53,7 @@ const deposit = (n, height) => ({
 });
 const service = (n, height) => ({
   block_height: height,
-  events: [{ data: { memo: hex("0xeE1b68ED496712cda857ada41d326d357049E51C"), receiver: TESTNET_REGGIO_BRIDGE_ACCOUNT, sender: ACCOUNT, value: "50000000000" }, reverted: false, target: TRANSFER, topic: "moonlight" }],
+  events: [{ data: { memo: hex("0xeE1b68ED496712cda857ada41d326d357049E51C"), receiver: TESTNET_BSC_BRIDGE_ACCOUNT, sender: ACCOUNT, value: "50000000000" }, reverted: false, target: TRANSFER, topic: "moonlight" }],
   origin: h(n),
 });
 const payout = (n, height, memo) => ({
@@ -109,7 +109,7 @@ test("an EVM address's withdrawals come from DuskEVM's bridge, kept per network 
 
 // As the archive's memo index lists transfers naming the address: the apps write it with its checksum.
 const NAMED = "0x3E5B8223e638CB414BEF8CF95393460cA1C3a11d";
-const named = (n, sender, memo = NAMED, receiver = TESTNET_REGGIO_BRIDGE_ACCOUNT) => ({
+const named = (n, sender, memo = NAMED, receiver = TESTNET_BSC_BRIDGE_ACCOUNT) => ({
   block_height: 4_779_000 + n,
   events: [{ data: { gas_spent: "1859281", memo: hex(memo), receiver, refund_info: null, sender, value: "3000000000" }, reverted: false, target: TRANSFER, topic: "moonlight" }],
   origin: h(n),
@@ -145,9 +145,9 @@ test("an EVM address's transfers include those from Dusk that pay it, whoever se
   assert.deepEqual(
     found.entries.map((entry) => [entry.routeId, entry.hash, entry.sender, entry.destination, entry.amountLux, entry.sourceAt]),
     [
-      ["dusk-to-ethereum", h(1), OTHER, NAMED, "3000000000", 1_792_980_001_000],
-      ["dusk-to-ethereum", h(2), ACCOUNT, NAMED, "3000000000", 1_792_980_002_000],
-      ["dusk-to-ethereum", h(4), OTHER, EVM, "3000000000", 1_792_980_004_000],
+      ["dusk-to-bsc", h(1), OTHER, NAMED, "3000000000", 1_792_980_001_000],
+      ["dusk-to-bsc", h(2), ACCOUNT, NAMED, "3000000000", 1_792_980_002_000],
+      ["dusk-to-bsc", h(4), OTHER, EVM, "3000000000", 1_792_980_004_000],
     ],
   );
   // Each is the address's, so My transfers lists it for the address alone.
@@ -161,7 +161,7 @@ test("a transfer newly found paying the EVM address is kept by when it was sent,
   const discovery = createDiscovery({ archive, cfg: memoCfg, rpc: async () => assert.fail("no EVM chain is asked"), storage: memoryStorage() });
   const found = await discovery.discover({ evm: EVM });
   // 200 transfers held, all sent before it: it's kept, in the oldest one's place.
-  const held = Array.from({ length: 200 }, (_, i) => ({ hash: h(1_000 + i), id: `dusk-to-ethereum:${h(1_000 + i)}`, routeId: "dusk-to-ethereum", sourceAt: 1_792_000_000_000 + i, status: "completed" }));
+  const held = Array.from({ length: 200 }, (_, i) => ({ hash: h(1_000 + i), id: `dusk-to-bsc:${h(1_000 + i)}`, routeId: "dusk-to-bsc", sourceAt: 1_792_000_000_000 + i, status: "completed" }));
   const kept = saveActivity(mergeTransfers(held, found.entries), null);
   assert.equal(kept.length, 200);
   assert.equal(kept[0].hash, h(1));
@@ -323,9 +323,9 @@ test("a Dusk account's transfers are its deposits, its transfers to the bridge a
   // A deposit's DuskEVM address is the one its call names.
   const toDuskEvm = route("dusk-to-dusk-evm");
   assert.deepEqual([toDuskEvm.hash, toDuskEvm.amountLux, toDuskEvm.destination.toLowerCase(), toDuskEvm.sourceAt], [h(1), "100000000", EVM, 1_792_980_000_000]);
-  const toBridge = route("dusk-to-ethereum");
+  const toBridge = route("dusk-to-bsc");
   assert.deepEqual([toBridge.hash, toBridge.amountLux, toBridge.destination, toBridge.sourceAt], [h(2), "50000000000", "0xeE1b68ED496712cda857ada41d326d357049E51C", 1_792_980_100_000]);
-  const migrated = route("ethereum-to-dusk");
+  const migrated = route("bsc-to-dusk");
   assert.deepEqual([migrated.hash, migrated.destinationHash, migrated.destinationAt, migrated.status], [memo, h(3), 1_792_980_200_000, "completed"]);
   // Of the account's history, only the bridge's transfers are kept.
   assert.deepEqual(Object.keys(JSON.parse(storage.getItem(stateKey(cfg, "dusk", ACCOUNT))).entries).sort(), [h(1), h(2), h(3)]);
@@ -341,7 +341,7 @@ test("a Dusk account's transfers are its deposits, its transfers to the bridge a
   // Without DuskEVM configured, a deposit is nobody's business here.
   const without = archiveNode(node.entries, { details: node.details, finalized: tip });
   const off = await createDiscovery({ archive: without.archive, cfg: { ...cfg, duskEvm: { ...cfg.duskEvm, enabled: false } }, storage: memoryStorage() }).discover({ dusk: ACCOUNT, duskRequests: 6 });
-  assert.deepEqual(off.entries.map((entry) => entry.routeId).sort(), ["dusk-to-ethereum", "ethereum-to-dusk"]);
+  assert.deepEqual(off.entries.map((entry) => entry.routeId).sort(), ["bsc-to-dusk", "dusk-to-bsc"]);
 });
 
 test("discovery keeps each account's progress per network and asks again only for what's new", async () => {
@@ -395,7 +395,7 @@ test("what an earlier version kept carries on, and a testnet reset starts it ove
       crowded: null,
       entries: {
         [h(1)]: { amountLux: "100000000", blockHeight: tip - 50, destination: EVM, hash: h(1), kind: "deposit", sourceAt: 1_761_471_064_000 },
-        [h(3)]: { amountLux: "1000000000000", blockHeight: tip - 5, hash: h(3), kind: "payout", payer: OTHER, payoutAt: 1_761_471_000_000, routeId: "ethereum-to-dusk", sender: "0xabc", sourceHash: memo },
+        [h(3)]: { amountLux: "1000000000000", blockHeight: tip - 5, hash: h(3), kind: "payout", payer: OTHER, payoutAt: 1_761_471_000_000, routeId: "bsc-to-dusk", sender: "0xabc", sourceHash: memo },
         [h(6)]: { amountLux: "5", blockHeight: tip - 40, hash: h(6), kind: "payout", payer: OTHER, sourceHash: unverified },
         [h(7)]: { amountLux: "5", blockHeight: tip - 30, hash: h(7), kind: "payout", payer: OTHER, rejected: true, sourceHash: `0x${"ef".repeat(32)}` },
       },
@@ -409,7 +409,7 @@ test("what an earlier version kept carries on, and a testnet reset starts it ove
   const kept = await discovery.discover({ dusk: ACCOUNT, duskRequests: 6 });
   assert.deepEqual(kept.entries.map((entry) => entry.hash).sort(), [h(1), h(2), memo, unverified].sort());
   // The payout account vouches for the one not verified yet.
-  assert.equal(kept.entries.find((entry) => entry.hash === unverified).routeId, "ethereum-to-dusk");
+  assert.equal(kept.entries.find((entry) => entry.hash === unverified).routeId, "bsc-to-dusk");
   // Above what was kept, with the head, then the new transfer's details.
   const asked = (calls) => calls.map((body) => /fromBlock: (\d+)/u.exec(body)?.[1] ?? (body.includes("tx(hash:") ? "details" : "head"));
   assert.deepEqual(asked(node.calls), [String(tip - 9), "details"]);
@@ -490,8 +490,8 @@ test("a transfer to the bridge account whose memo is bytes names no EVM address"
   const node = archiveNode([service(2, tip - 90), raw], { details: { [h(2)]: sent(1_792_980_100), [h(3)]: sent(1_792_980_200) }, finalized: tip });
   const found = await createDiscovery({ archive: node.archive, cfg, storage: memoryStorage() }).discover({ dusk: ACCOUNT, duskRequests: 6 });
   const byHash = Object.fromEntries(found.entries.map((entry) => [entry.hash, entry]));
-  assert.deepEqual([byHash[h(2)].routeId, byHash[h(2)].destination], ["dusk-to-ethereum", "0xeE1b68ED496712cda857ada41d326d357049E51C"]);
-  assert.deepEqual([byHash[h(3)].routeId, byHash[h(3)].destination], ["dusk-to-ethereum", undefined]);
+  assert.deepEqual([byHash[h(2)].routeId, byHash[h(2)].destination], ["dusk-to-bsc", "0xeE1b68ED496712cda857ada41d326d357049E51C"]);
+  assert.deepEqual([byHash[h(3)].routeId, byHash[h(3)].destination], ["dusk-to-bsc", undefined]);
 });
 
 // Mainnet, with one account paying out both chains' migrations, as a deployment can set it.
@@ -509,7 +509,7 @@ test("a migration found by its payout is of what the payout paid, and on the rou
   const node = archiveNode([refunded], { details: { [h(3)]: sent(1_792_980_200) }, finalized: tip });
   const found = await createDiscovery({ archive: node.archive, cfg, storage: memoryStorage() }).discover({ dusk: ACCOUNT, duskRequests: 6 });
 
-  assert.deepEqual(found.entries.map((entry) => [entry.routeId, entry.amountLux, entry.status]), [["ethereum-to-dusk", "1000000000000", "completed"]]);
+  assert.deepEqual(found.entries.map((entry) => [entry.routeId, entry.amountLux, entry.status]), [["bsc-to-dusk", "1000000000000", "completed"]]);
 
   // Paid by an account that pays out both chains' migrations: which one, its transfer doesn't say.
   const storage = memoryStorage();
@@ -517,14 +517,14 @@ test("a migration found by its payout is of what the payout paid, and on the rou
   assert.deepEqual([shared.entries, JSON.parse(storage.getItem(stateKey(sharedPayer, "dusk", ACCOUNT))).entries], [[], {}]);
   // Nor, unverified, as an earlier version kept it.
   const kept = { amountLux: "5", blockHeight: 1, hash: h(6), kind: "payout", payer: OTHER, sourceHash: memo };
-  assert.equal(entryFromHistory(kept, ACCOUNT, cfg).routeId, "ethereum-to-dusk");
+  assert.equal(entryFromHistory(kept, ACCOUNT, cfg).routeId, "bsc-to-dusk");
   assert.equal(entryFromHistory(kept, ACCOUNT, sharedPayer), null);
 });
 
 test("an amount already known stays when another read gives another, as a payout's gas refund would", () => {
   const memo = `0x${"ab".repeat(32)}`;
-  const tracked = { amountLux: "1000000000000", hash: memo, id: `ethereum-to-dusk:${memo}`, routeId: "ethereum-to-dusk", status: "completed" };
-  const merged = mergeTransfer(tracked, { amountLux: "1000000000500", destinationHash: h(3), hash: memo, id: tracked.id, routeId: "ethereum-to-dusk", status: "completed" });
+  const tracked = { amountLux: "1000000000000", hash: memo, id: `bsc-to-dusk:${memo}`, routeId: "bsc-to-dusk", status: "completed" };
+  const merged = mergeTransfer(tracked, { amountLux: "1000000000500", destinationHash: h(3), hash: memo, id: tracked.id, routeId: "bsc-to-dusk", status: "completed" });
 
   assert.deepEqual([merged.amountLux, merged.destinationHash], ["1000000000000", h(3)]);
   // Until one is known, a read gives it.
@@ -544,4 +544,38 @@ test("a migration first found by its payout is checked once a visit, until its s
   // Found on an earlier visit whose check never ran or failed: checked again on this one.
   assert.equal(follow({ id: "seen", status: "completed" }), true);
   assert.equal(follow({ id: "seen", sourceAt: 1, status: "completed" }), false);
+});
+
+test("upgrading from a retired service route invalidates cached service records instead of reclassifying them", async () => {
+  const tip = 1_000_000;
+  const retiredAccount = "25z9o6qCaVk1ReyHjmB4pyXcE3D1vRu4FVV1rR8ChYcosdTSktkANLDHq9GD6B4985Q1S2KrDZYBRrohWAjrNmACFUb3UMSRyYctJRzh3d28R1ZNC1ZyKm1HwXL4FF5Etftt";
+  const retiredTx = { block_height: tip - 50, events: [{ data: { memo: hex(EVM), receiver: retiredAccount, sender: ACCOUNT, value: "5000000000" }, reverted: false, target: TRANSFER, topic: "moonlight" }], origin: h(41) };
+  const baseRecord = { amountLux: "5000000000", blockHeight: tip - 50, destination: EVM, hash: h(41), kind: "service" };
+
+  // Untagged, route-less, or mismatched-account service records never fabricate a transfer on the active route.
+  for (const extra of [{}, { serviceAccount: TESTNET_BSC_BRIDGE_ACCOUNT }, { routeId: "dusk-to-ethereum", serviceAccount: retiredAccount }])
+    assert.equal(entryFromHistory({ ...baseRecord, ...extra }, ACCOUNT, cfg), null);
+
+  const key = stateKey(cfg, "dusk", ACCOUNT);
+  const seed = (extra = {}) => JSON.stringify({ covered: [[0, tip - 10]], crowded: null, entries: {}, genesis: "aa".repeat(32), target: tip - 10, updatedAt: 1, window: 8_640, ...extra });
+  const rescan = async (storage, entries, targetCfg = cfg) =>
+    createDiscovery({ archive: archiveNode(entries, { details: { [h(42)]: sent(1_792_980_200) }, finalized: tip }).archive, cfg: targetCfg, storage }).discover({ dusk: ACCOUNT, duskRequests: 6 });
+
+  // Untagged genesis-bearing legacy caches (with a retired Sepolia record, or empty) and route-less tagged caches all rescan cleanly.
+  const storage = memoryStorage([[key, seed({ covered: [[0, tip]], entries: { [h(41)]: { ...baseRecord, sourceAt: 1_792_980_000_000 } }, target: tip })]]);
+  const fromSepolia = await rescan(storage, [retiredTx, service(42, tip - 40)]);
+  assert.deepEqual(fromSepolia.entries.map((entry) => [entry.routeId, entry.hash, entry.amountLux]), [["dusk-to-bsc", h(42), "50000000000"]]);
+  const saved = JSON.parse(storage.getItem(key));
+  assert.deepEqual([saved.serviceAccount, saved.serviceRoute, saved.entries[h(42)].serviceAccount, saved.entries[h(42)].routeId, saved.entries[h(41)]], [TESTNET_BSC_BRIDGE_ACCOUNT, "dusk-to-bsc", TESTNET_BSC_BRIDGE_ACCOUNT, "dusk-to-bsc", undefined]);
+
+  for (const stale of [seed(), seed({ serviceAccount: TESTNET_BSC_BRIDGE_ACCOUNT })]) {
+    const s = memoryStorage([[key, stale]]);
+    const found = await rescan(s, [service(42, tip - 40)]);
+    assert.deepEqual(found.entries.map((entry) => [entry.routeId, entry.hash]), [["dusk-to-bsc", h(42)]]);
+    assert.equal(JSON.parse(s.getItem(key)).serviceRoute, "dusk-to-bsc");
+  }
+
+  // A later service-account change invalidates the tagged cache as well.
+  const switched = await rescan(storage, [service(42, tip - 40)], { ...cfg, service: { ...cfg.service, account: OTHER } });
+  assert.deepEqual([switched.entries, JSON.parse(storage.getItem(key)).serviceAccount], [[], OTHER]);
 });

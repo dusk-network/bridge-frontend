@@ -1,6 +1,6 @@
 import { bridgeStatus } from "@dusk-network/app-core/bridge";
 import { createArchive } from "@dusk-network/app-core/history";
-import { evmAddressOf } from "@dusk-network/networks/duskevm";
+import { evmAddressOf } from "@dusk-network/app-core/duskevm";
 import { createMulticallFetch } from "@hdauven/dusk-multicall";
 import { createPublicClient, http } from "viem";
 

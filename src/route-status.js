@@ -4,7 +4,7 @@
 // says stops anyone from sending.
 
 import { STATUS_MAX_AGE_MS } from "@dusk-network/app-core/bridge";
-import { durationWords } from "@dusk-network/networks/format";
+import { durationWords } from "@dusk-network/app-core/format";
 
 import { formatShort, formatShortDay } from "./format.js";
 

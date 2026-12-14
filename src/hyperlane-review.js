@@ -4,8 +4,8 @@
 // asked for is what the review says. A claim: built again as it's sent, and
 // what it pays out.
 
-import { encodeBase58 } from "@dusk-network/networks/account";
-import { formatContractId } from "@dusk-network/networks/format";
+import { encodeBase58 } from "@dusk-network/app-core/account";
+import { formatContractId } from "@dusk-network/app-core/format";
 
 import { toHex } from "./data-driver.js";
 import { amountForUnits, formatDusk, formatToken } from "./format.js";

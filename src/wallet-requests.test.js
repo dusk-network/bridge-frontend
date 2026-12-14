@@ -28,7 +28,7 @@ const { config } = await import("./config.js");
 const { networks } = await import("@dusk-network/networks");
 const { sendDuskContractCall, sendDuskTransfer, useDuskWallet } = await import("./dusk-wallet.js");
 const { serviceTransferRequest } = await import("./service-transfer.js");
-const { decodeBridgeCall } = await import("@dusk-network/networks/duskevm");
+const { decodeBridgeCall } = await import("@dusk-network/app-core/duskevm");
 const { depositRequest } = await import("./dusk-deposit.js");
 const { NO_FEE, submitDuskEvmWithdrawal } = await import("./duskevm-withdrawal.js");
 // What a withdrawal's review asks the wallet for: DuskEVM testnet's limit and price caps for one.
@@ -88,7 +88,7 @@ const node = { gasPrice: async () => 1n };
 // Typed in lower case; the wallet must get the same address, checksummed.
 const TYPED = "0xf49ea944fd8a6bde7358a61ac1004fbaa9321aec";
 
-test("a Dusk → Sepolia transfer memos the typed destination to the bridge account", async () => {
+test("a Dusk → BSC test chain transfer memos the typed destination to the bridge account", async () => {
   const wallet = fakeWallet();
   useDuskWallet(wallet);
 
@@ -102,7 +102,7 @@ test("a Dusk → Sepolia transfer memos the typed destination to the bridge acco
   assert.equal(kind, "transfer");
   assert.equal(params.memo, getAddress(TYPED));
   assert.equal(params.to, config.service.account);
-  // The Sepolia bridge account, as the network's file names it.
+  // The BSC test chain bridge account, as the network's file names it.
   assert.equal(params.to, networks.testnet.routes.services[0].account);
   assert.equal(params.amount, "2000000000");
   assert.equal(params.privacy, "public");
@@ -113,8 +113,8 @@ test("a transfer at or under the bridge fee isn't sent", async () => {
   useDuskWallet(wallet);
 
   await assert.rejects(
-    submitServiceTransfer({ amountLux: 1_000_000_000n, destination: TYPED }),
-    /must exceed the 1 DUSK bridge fee/u,
+    submitServiceTransfer({ amountLux: 100_000_000n, destination: TYPED }),
+    /must exceed the 0\.1 DUSK bridge fee/u,
   );
   await assert.rejects(
     submitServiceTransfer({ amountLux: 2_000_000_000n, destination: "0x1234" }),
@@ -147,7 +147,7 @@ test("a DuskEVM deposit carries the typed recipient, its own gas and a label", a
   });
 });
 
-test("with the node, a Dusk → Sepolia transfer carries the gas the quote shows", async () => {
+test("with the node, a Dusk → BSC test chain transfer carries the gas the quote shows", async () => {
   const wallet = fakeWallet();
   useDuskWallet(wallet);
 
@@ -248,10 +248,13 @@ globalThis.fetch = async (_url, { body }) => {
   return Response.json(Array.isArray(calls) ? calls.map(answer) : answer(calls));
 };
 
+// Testnet's migrations run from its BSC test chain, as its network's file says.
+const MIGRATING = config.evmNetworks.bsc;
+
 const sends = {
-  approve: (account, more) => approveMigration(config.evmNetworks.ethereum, "1", { account, ...more }),
-  migrate: (account, more) => submitMigration(config.evmNetworks.ethereum, "1", DUSK, { account, ...more }),
-  revoke: (account, more) => revokeMigration(config.evmNetworks.ethereum, { account, ...more }),
+  approve: (account, more) => approveMigration(MIGRATING, "1", { account, ...more }),
+  migrate: (account, more) => submitMigration(MIGRATING, "1", DUSK, { account, ...more }),
+  revoke: (account, more) => revokeMigration(MIGRATING, { account, ...more }),
   withdraw: (account, more) => submitDuskEvmWithdrawal({ account, amount: "1", duskAccount: DUSK, fees: WITHDRAW_FEES, ...more }),
   "transfer back to Dusk": (account, more) => sendToDusk(config, { account, amount: 1n, reads: sepoliaSide(1n), recipient: DUSK, token: config.hyperlane.tokens[1], ...more }),
 };
@@ -430,8 +433,7 @@ test("a revoke is an approval of 0, and asks the wallet nothing once the chain s
   try {
     assert.equal(await sends.revoke(REVIEWED), `0x${"ab".repeat(32)}`);
     // approve(migration contract, 0), as the wallet is asked to sign it.
-    const network = config.evmNetworks.ethereum;
-    assert.deepEqual(sent, [`0x095ea7b3${network.migrationContract.slice(2).toLowerCase().padStart(64, "0")}${"0".repeat(64)}`]);
+    assert.deepEqual(sent, [`0x095ea7b3${MIGRATING.migrationContract.slice(2).toLowerCase().padStart(64, "0")}${"0".repeat(64)}`]);
     assert.equal(wallet.sent.length, 1);
     approved = 0n;
     assert.equal(await sends.revoke(REVIEWED), null);
@@ -456,7 +458,7 @@ const MINED_IN = `0x${"ef".repeat(32)}`;
  */
 function replacedOn(reason, approved) {
   const from = REVIEWED.toLowerCase();
-  const sent = { blockHash: null, blockNumber: null, from, gas: "0x5208", gasPrice: "0x1", hash: `0x${"ab".repeat(32)}`, input: "0x095ea7b3", nonce: "0x5", to: config.evmNetworks.ethereum.tokenContract.toLowerCase(), transactionIndex: null, type: "0x0", value: "0x0" };
+  const sent = { blockHash: null, blockNumber: null, from, gas: "0x5208", gasPrice: "0x1", hash: `0x${"ab".repeat(32)}`, input: "0x095ea7b3", nonce: "0x5", to: MIGRATING.tokenContract.toLowerCase(), transactionIndex: null, type: "0x0", value: "0x0" };
   const instead = { ...sent, blockHash: MINED_IN, blockNumber: "0x10", gasPrice: "0x2", hash: MINED, transactionIndex: "0x0", ...{ cancelled: { input: "0x", to: from }, replaced: { input: "0xa9059cbb" }, repriced: {} }[reason] };
   const receipt = { blockHash: MINED_IN, blockNumber: "0x10", contractAddress: null, cumulativeGasUsed: "0x5208", effectiveGasPrice: "0x2", from, gasUsed: "0x5208", logs: [], logsBloom: `0x${"0".repeat(512)}`, status: "0x1", to: instead.to, transactionHash: MINED, transactionIndex: "0x0", type: "0x0" };
   const word = (value) => `0x${value.toString(16).padStart(64, "0")}`;
@@ -515,7 +517,7 @@ test("an approval or a migration the wallet sped up goes by the transaction mine
     globalThis.fetch = replacedOn("repriced", { after: 1n, before: 1n });
     await useEvmWallet();
     const sent = await sends.migrate(REVIEWED);
-    assert.deepEqual(await minedAs(config.evmNetworks.ethereum, sent), { hash: MINED, replaced: "repriced" });
+    assert.deepEqual(await minedAs(MIGRATING, sent), { hash: MINED, replaced: "repriced" });
   } finally {
     globalThis.fetch = fetch;
     delete globalThis.ethereum;

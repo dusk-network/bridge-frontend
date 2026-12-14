@@ -3,7 +3,7 @@
 // the explorer has a page, grouped by route; what each does, behind Details.
 // Nothing here is inferred.
 
-import { formatContractId } from "@dusk-network/networks/format";
+import { formatContractId } from "@dusk-network/app-core/format";
 
 import { buildRoutes } from "./bridge-routes.js";
 import { evmChains } from "./config.js";

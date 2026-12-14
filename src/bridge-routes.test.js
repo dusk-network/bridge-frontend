@@ -42,7 +42,8 @@ test("every route of DUSK moves whole Lux, the precision Dusk holds, and Hyperla
 });
 
 test("routes can be selected by their stable identifier", () => {
-  assert.equal(routes.find(({ id }) => id === "dusk-to-ethereum")?.to.id, "ethereum");
+  assert.equal(routes.find(({ id }) => id === "dusk-to-bsc")?.to.id, "bsc");
+  assert.equal(routes.find(({ id }) => id === "dusk-to-sepolia")?.to.id, "ethereum");
   assert.equal(routes.find(({ id }) => id === "unsupported"), undefined);
 });
 

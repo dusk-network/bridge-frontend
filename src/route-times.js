@@ -8,7 +8,7 @@
 //   transfers on the route took, or else the network's configured value.
 // Times are written as every Dusk app writes an estimate (aboutTime).
 
-import { aboutTime } from "@dusk-network/networks/format";
+import { aboutTime } from "@dusk-network/app-core/format";
 
 /** Dusk makes a block every 10 seconds: a deposit waits for one. */
 const DUSK_BLOCK_SECONDS = 10;

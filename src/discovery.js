@@ -12,7 +12,7 @@ import { migrationPayoutOf, serviceTransferOf } from "@dusk-network/app-core/bri
 import { syncWithdrawals } from "@dusk-network/app-core/duskevm-withdrawals";
 import { DETAILS_BATCH, StaleHistoryError, createHistory, fetchTxDetails, parseHistoryEntry } from "@dusk-network/app-core/history";
 import { routes } from "@dusk-network/networks";
-import { formatEvmAddress } from "@dusk-network/networks/format";
+import { formatEvmAddress } from "@dusk-network/app-core/format";
 
 import { entryId } from "./activity.js";
 import { WEI_PER_LUX } from "./format.js";
@@ -55,7 +55,7 @@ export function saveState(key, state, storage = defaultStorage()) {
 // JSON per network and account: its sync state, and of its entries only the
 // bridge's, as records:
 // - `{ kind: "deposit", hash, amountLux, destination }`, into DuskEVM
-// - `{ kind: "service", hash, amountLux, destination }`, to the bridge account
+// - `{ kind: "service", hash, amountLux, destination, routeId, serviceAccount }`, to the bridge account
 // - `{ kind: "payout", hash, amountLux, routeId, sourceHash }`, a migration paying out
 // each with its `blockHeight`, and its time once read: `sourceAt`, or a
 // payout's `payoutAt`. A deposit's amount and DuskEVM address come from its
@@ -70,7 +70,7 @@ function recordOf(entry, cfg) {
     return { ...base, destination: null, kind: "deposit" };
   // A memo of bytes rather than typed text names no address the bridge reads.
   if (entry.direction === "out" && entry.kind === "transfer" && cfg.service && entry.counterparty === cfg.service.account)
-    return { ...base, amountLux: entry.value, destination: (!entry.memoBinary && entry.memo.trim()) || null, kind: "service" };
+    return { ...base, amountLux: entry.value, destination: (!entry.memoBinary && entry.memo.trim()) || null, kind: "service", routeId: `dusk-to-${cfg.service.network}`, serviceAccount: cfg.service.account };
   // A transfer from a migration's payout account, with its hash as the memo,
   // of what it paid. One from an account that pays out both chains doesn't
   // say which it is for: left out.
@@ -93,10 +93,23 @@ function entryOf(record, cfg) {
 
 /** The store the history keeps one account's state and records in, under `key`. */
 function historyStore(key, cfg, storage) {
+  const serviceAccount = cfg.service?.account ?? null;
+  const serviceRoute = cfg.service ? `dusk-to-${cfg.service.network}` : null;
+  // Start over on a service route/account change, or on any genesis-bearing/service
+  // cache from before those tags existed; only pre-genesis non-service snapshots carry on.
+  const compatible = (state) => {
+    if (!state) return false;
+    if (state.serviceAccount !== undefined || state.serviceRoute !== undefined)
+      return state.serviceAccount === serviceAccount && state.serviceRoute === serviceRoute;
+    return state.genesis === undefined && !Object.values(state.entries ?? {}).some((record) => record.kind === "service");
+  };
   // A state storage refused, kept for the rest of the run, null once cleared:
   // the visit still lists what it found. Undefined while storage keeps it.
   let unsaved;
-  const load = () => (unsaved === undefined ? loadState(key, storage) : unsaved);
+  const load = () => {
+    const state = unsaved === undefined ? loadState(key, storage) : unsaved;
+    return compatible(state) ? state : null;
+  };
   const keep = (state) => {
     unsaved = saveState(key, state, storage) ? undefined : state;
     return state;
@@ -114,6 +127,8 @@ function historyStore(key, cfg, storage) {
       const found = entries.map((entry) => recordOf(entry, cfg)).filter(Boolean);
       return keep({
         ...update(kept),
+        serviceAccount,
+        serviceRoute,
         // A record kept already stays as it is: it has its time.
         entries: { ...Object.fromEntries(found.map((record) => [record.hash, record])), ...kept?.entries },
       });
@@ -222,7 +237,8 @@ export function groupTransfers(entries, routeOf, owner = "") {
 
 /** An archive record as a transfer entry, or null when it isn't one yet. */
 export function entryFromHistory(record, account, cfg) {
-  const to = record.kind === "deposit" ? "dusk-evm" : record.kind === "service" ? cfg.service?.network : null;
+  const isActiveService = record.kind === "service" && cfg.service && record.serviceAccount === cfg.service.account && record.routeId === `dusk-to-${cfg.service.network}`;
+  const to = record.kind === "deposit" ? "dusk-evm" : isActiveService ? cfg.service.network : null;
   if (to)
     return {
       amountLux: record.amountLux,

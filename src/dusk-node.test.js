@@ -99,7 +99,7 @@ test("contract queries post rkyv bytes to the configured node", async () => {
   const rusk = ruskLike({
     contract: async (url, init) => {
       assert.equal(url, `${NODE}/on/contracts:${"ab".repeat(32)}/gameCount`);
-      assert.equal(init.headers["content-type"], "application/octet-stream");
+      assert.equal(new Headers(init.headers).get("content-type"), "application/octet-stream");
       assert.deepEqual([...init.body], [1, 2]);
       return new Response(new Uint8Array([9]));
     },
@@ -107,6 +107,18 @@ test("contract queries post rkyv bytes to the configured node", async () => {
   const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
 
   assert.deepEqual([...(await node.contractCall(`0x${"AB".repeat(32)}`, "gameCount", new Uint8Array([1, 2])))], [9]);
+});
+
+test("a contract query is asked again while the node is busy, and its refusal is the error", async () => {
+  const answers = [new Response("", { status: 503 }), new Response(new Uint8Array([7]))];
+  const busy = createDuskNode({ fetch: ruskLike({ contract: async () => answers.shift() }).fetch, url: NODE });
+  assert.deepEqual([...(await busy.contractCall("cd".repeat(32), "paused", new Uint8Array()))], [7]);
+  assert.equal(answers.length, 0);
+
+  let asked = 0;
+  const refusing = createDuskNode({ fetch: ruskLike({ contract: async () => (asked += 1, new Response("Panic: unknown token", { status: 500 })) }).fetch, url: NODE });
+  await assert.rejects(refusing.contractCall("cd".repeat(32), "paused", new Uint8Array()), { message: "Panic: unknown token" });
+  assert.equal(asked, 1);
 });
 
 // Dusk Wallet's own check of a site's gas price (src/ui/notification/app.js
