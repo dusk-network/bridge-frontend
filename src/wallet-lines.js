@@ -8,10 +8,9 @@
 // and `fold` is what the window folds under its own Details.
 
 import { labelFor, networkFor, routeForAccount } from "@dusk-network/networks";
-import { decodeBridgeCall } from "@dusk-network/app-core/duskevm";
-import { formatContractId, shortAccount } from "@dusk-network/app-core/format";
+import { decodeBridgeCall } from "@dusk-network/protocols/duskevm";
+import { formatContractId, shortAccount, toHex } from "@dusk-network/primitives";
 
-import { sha256Hex } from "./data-driver.js";
 import { WEI_PER_LUX, formatLux, formatToken, formatUnitsGrouped } from "./format.js";
 import { gasCoin, networkName, tokenName } from "./names.js";
 
@@ -20,7 +19,7 @@ const OLDER_WALLET_NOTE = "Older Dusk Wallets show it as bytes: check the sha256
 /** "40 bytes · sha256=1f2e3d4c5b6a…01234567", as Dusk Wallet prints call data. */
 export async function argsSummary(bytes) {
   const data = Uint8Array.from(bytes);
-  const hash = await sha256Hex(data);
+  const hash = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
   return `${data.length} bytes · sha256=${hash.slice(0, 12)}…${hash.slice(-8)}`;
 }
 
@@ -74,7 +73,7 @@ export const withdrawLines = ({ cfg }) => [
 export function transferRemoteLines({ amount, cfg, recipientHash, token, value }) {
   const { network } = cfg.hyperlane;
   return [
-    { address: token.evm.token, label: "Interacting with", network, value: `${token.symbol} on ${networkName(cfg, network)}` },
+    { address: token.evmToken, label: "Interacting with", network, value: `${token.symbol} on ${networkName(cfg, network)}` },
     methodLine("transferRemote"),
     { label: "destination", mono: true, note: "Dusk's Hyperlane domain.", value: String(cfg.hyperlane.dusk.domain) },
     { label: "recipient", mono: true, note: "The hash of the Dusk account it pays.", value: recipientHash },

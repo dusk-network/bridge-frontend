@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { DuskError } from "@dusk/connect";
-import { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, encodePopupEnvelope, parsePopupEnvelope } from "@dusk/connect/popup";
+import { DuskError } from "@dusk-network/connect";
+import { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION, encodePopupEnvelope, parsePopupEnvelope } from "@dusk-network/connect/popup";
 import { networks } from "@dusk-network/networks";
 
+import { hyperlaneChain } from "./test-helpers/hyperlane.js";
 import { ACCOUNT, OTHER } from "./test-helpers/kit.js";
 
 // The page as testnet's site runs it, with its settings from deployments.json:
@@ -1242,7 +1243,7 @@ test("a blocked popup retries synchronously on click and cancels cleanly", async
   assert.equal(slots.sheet.open, true);
   assert.match(slots.sheet.innerHTML, /still blocked/u);
 
-  // Cancelling after a blocked retry resolves null -> @dusk/connect rejects with popup_blocked -> card gives clear popup guidance.
+  // Cancelling after a blocked retry resolves null -> @dusk-network/connect rejects with popup_blocked -> card gives clear popup guidance.
   await root.press({ action: "popup-blocked-cancel" });
   assert.equal(slots.sheet.open, false);
   assert.match(messageOf(slots), /blocked the Dusk Wallet window/u);
@@ -1421,17 +1422,7 @@ test("outcome_unknown with hash on an escrow claim from the card or a Hyperlane 
   const network = {
     ...depositServices,
     node: { ...depositServices.node, accountBalance: async () => 50_000_000_000n },
-    hyperlane: {
-      allowance: async () => 0n,
-      checkMailbox: async () => {},
-      checkRoute: async () => {},
-      dispatchFee: async () => 1_000_000n,
-      escrow: async (_hash, list) => (list ?? cfg.hyperlane.tokens).map((token) => ({ pending: 50_000_000n, registered: false, token })),
-      evmState: async () => null,
-      paused: async () => false,
-      tokenBalance: async () => 100_000_000n,
-      transferGas: async () => null,
-    },
+    hyperlane: hyperlaneChain(cfg, { allowance: 0n, balance: 50_000_000_000n, held: 100_000_000n, pending: 50_000_000n }).reads,
   };
   const page = await openPage(t, "#/move/sepolia-to-dusk-usdd", [], { clock: true, network, wallet });
   const { root, slots, go } = page;
@@ -1589,20 +1580,16 @@ test("prepared popup is closed on preflight throw or Hyperlane fee change, skipp
   const network = {
     ...depositServices,
     node: { ...depositServices.node, accountBalance: async () => 50_000_000_000n },
-    hyperlane: {
-      allowance: async () => allowanceVal,
-      checkMailbox: async () => {},
-      checkRoute: async () => {},
-      dispatchFee: async () => dispatchFeeVal,
-      escrow: async (_hash, list) => {
+    hyperlane: hyperlaneChain(cfg, {
+      get allowance() { return allowanceVal; },
+      get fee() { return dispatchFeeVal; },
+      get pending() {
         if (failEscrow) throw new Error("node unavailable");
-        return (list ?? cfg.hyperlane.tokens).map((token) => ({ pending: 50_000_000n, registered: false, token }));
+        return 50_000_000n;
       },
-      evmState: async () => null,
-      paused: async () => false,
-      tokenBalance: async () => 100_000_000n,
-      transferGas: async () => null,
-    },
+      balance: 50_000_000_000n,
+      held: 100_000_000n,
+    }).reads,
   };
   const page = await openPage(t, "#/move/sepolia-to-dusk-usdd", [], { clock: true, network, wallet });
   const { root, slots, go } = page;
@@ -1693,22 +1680,6 @@ function evmRpc(t, allowance) {
   });
 }
 
-/** Hyperlane's routes as these pages read them, with what a test says otherwise. */
-const hyperlaneReads = (more = {}) => ({
-  allowance: async () => 10n ** 12n,
-  checkMailbox: async () => {},
-  checkRoute: async () => {},
-  dispatchFee: async () => 1_000_000n,
-  escrow: async (_hash, list) => (list ?? cfg.hyperlane.tokens).map((token) => ({ pending: 0n, registered: false, token })),
-  evm: async (method) => (method === "eth_call" ? word(1) : null),
-  evmState: async () => ({ balance: 10n ** 12n, deliveryFeeWei: 7n, gasCoinWei: 10n ** 18n, gasPriceWei: 1n }),
-  paused: async () => false,
-  tokenBalance: async () => 10n ** 12n,
-  transferCharge: async () => ({ native: 7n, token: 0n }),
-  transferGas: async () => 150_000n,
-  ...more,
-});
-
 test("each route sends its own request, and keeps the transfer with its accounts, its hash and what its tracking starts from", async (t) => {
   const evmReads = {
     ...withdrawalReads(),
@@ -1726,12 +1697,12 @@ test("each route sends its own request, and keeps the transfer with its accounts
     // Approved first: the approval is kept with the migration it's for.
     "bsc-to-dusk": { chainId: BSC_TEST, first: approvalOf(5n * 10n ** 18n), kept: { approvalHash: EVM_HASH, destination: ACCOUNT, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.evmNetworks.bsc.tokenContract, cfg.evmNetworks.bsc.migrationContract] },
     // The route has never paid this account: its first transfer waits for a claim.
-    "sepolia-to-dusk": { chainId: SEPOLIA, kept: { destination: ACCOUNT, firstToAccount: true, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.hyperlane.tokens.find((token) => token.native).evm.token] },
+    "sepolia-to-dusk": { chainId: SEPOLIA, kept: { destination: ACCOUNT, firstToAccount: true, hash: EVM_HASH, parties: [EVM, ACCOUNT], sender: EVM }, sends: [cfg.hyperlane.tokens.find((token) => token.token === null).evmToken] },
   };
   for (const [route, { chainId, first, kept, sends }] of Object.entries(cases)) {
     const evm = evmWallet(t, EVM, { chainId });
     const dusk = duskSender(ACCOUNT);
-    const network = { ...depositServices, evmReads, hyperlane: hyperlaneReads(), node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
+    const network = { ...depositServices, evmReads, hyperlane: hyperlaneChain(cfg).reads, node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
     const page = await openPage(t, `#/move/${route}`, [], { bridgeRoutes: everyRoute, clock: true, network, wallet: dusk.wallet });
     await review(t, page, "5");
     // The migration's approval and its migration, each confirmed; one request otherwise.
@@ -1758,7 +1729,7 @@ test("a delivery fee that moved since the review is shown on it, and nothing goe
   // Sent, it's followed until it's mined: by this RPC, not Sepolia's own.
   evmRpc(t, () => 0n);
   let native = 7n;
-  const network = { ...depositServices, hyperlane: hyperlaneReads({ transferCharge: async () => ({ native, token: 0n }) }) };
+  const network = { ...depositServices, hyperlane: hyperlaneChain(cfg, { get native() { return native; } }).reads };
   const page = await openPage(t, "#/move/sepolia-to-dusk", [], { clock: true, network });
   await review(t, page, "5");
   native = 9n;
@@ -1804,8 +1775,7 @@ test("a revoke asks the EVM wallet for an approval of 0 from the account it was 
 test("a claim that would pay out another amount than reviewed is shown again, and sent only once that's confirmed", async (t) => {
   const dusk = duskSender(ACCOUNT);
   let pending = 50_000_000n;
-  const escrow = async (_hash, list) => (list ?? cfg.hyperlane.tokens).map((token) => ({ pending, registered: false, token }));
-  const network = { ...depositServices, hyperlane: hyperlaneReads({ escrow }), node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
+  const network = { ...depositServices, hyperlane: hyperlaneChain(cfg, { get pending() { return pending; } }).reads, node: { ...depositServices.node, accountBalance: async () => 10n ** 13n } };
   const held = { ...HELD, destination: ACCOUNT, recipientHash: duskRecipientHash(ACCOUNT) };
   const page = await openPage(t, `#/transfer/${held.hash}`, [held], { clock: true, network, wallet: dusk.wallet });
   await page.root.press({ action: "escrow-claim", id: held.id });

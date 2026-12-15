@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { defaultGasPrice } from "@dusk-network/app-core/gas";
+import { defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
 
-import { confirmedOnDusk, createDuskNode, parseJsonExact } from "./dusk-node.js";
+import { confirmedOnDusk, createDuskNode } from "./dusk-node.js";
 
 const NODE = "https://testnet.nodes.example";
 
@@ -36,17 +36,17 @@ function ruskLike(answers) {
 test("node queries send the GraphQL text itself, which Rusk parses", async () => {
   const rusk = ruskLike({
     graphql: (selection) => {
-      assert.equal(selection, "block(height: -1) { header { height timestamp } }");
-      return { block: { header: { height: 4_704_959, timestamp: 1_793_156_989 } } };
+      assert.equal(selection, "block(height: -1) { header { hash height timestamp } }");
+      return { block: { header: { hash: "a".repeat(64), height: 4_704_959, timestamp: 1_793_156_989 } } };
     },
   });
   const node = createDuskNode({ fetch: rusk.fetch, url: `${NODE}/` });
 
-  assert.deepEqual({ ...(await node.latestBlock()) }, { height: 4_704_959n, timestamp: 1_793_156_989n });
+  assert.deepEqual({ ...(await node.latestBlock()) }, { hash: "a".repeat(64), height: 4_704_959, timestamp: 1_793_156_989 });
   assert.equal(rusk.requests[0].url, `${NODE}/on/graphql/query`);
   assert.equal(
     rusk.requests[0].body,
-    "query { block(height: -1) { header { height timestamp } } }",
+    "query { block(height: -1) { header { hash height timestamp } } }",
   );
 });
 
@@ -62,12 +62,13 @@ test("a node error comes back as the node's message", async () => {
 test("transaction lookups in one tick share one query", async () => {
   const rusk = ruskLike({
     graphql: (selection) => {
-      assert.match(selection, /^t0: tx\(hash: "a{64}"\).* t1: tx\(hash: "b{64}"\)/su);
+      assert.match(selection, /^ta{64}: tx\(hash: "a{64}"\).* tb{64}: tx\(hash: "b{64}"\)/su);
       return {
-        t0: {
+        [`t${"a".repeat(64)}`]: {
           blockHeight: 10,
           blockTimestamp: 1_792_980_999,
           err: null,
+          gasSpent: 12,
           id: "a".repeat(64),
           tx: {
             callData: { contractId: "11".repeat(32), data: "00", fnName: "f" },
@@ -75,7 +76,8 @@ test("transaction lookups in one tick share one query", async () => {
             memo: null,
           },
         },
-        t1: null,
+        [`t${"b".repeat(64)}`]: null,
+        pair: { json: { last_finalized_block: [10] } },
       };
     },
   });
@@ -87,12 +89,14 @@ test("transaction lookups in one tick share one query", async () => {
   ]);
 
   assert.equal(rusk.requests.length, 1);
-  assert.equal(found.blockHeight, 10n);
-  assert.equal(found.blockTimestamp, 1_792_980_999n);
+  assert.equal(found.blockHeight, 10);
+  assert.equal(found.blockTimestamp, 1_792_980_999);
   assert.equal(found.callData.fnName, "f");
   assert.equal(found.json.sender, "S");
   assert.equal(missing, null);
-  assert.throws(() => node.transaction("not-a-hash"), /invalid/u);
+  assert.equal(await node.transaction("a".repeat(64)), found);
+  assert.equal(rusk.requests.length, 1);
+  await assert.rejects(node.transaction("not-a-hash"), { code: "invalid_input" });
 });
 
 test("contract queries post rkyv bytes to the configured node", async () => {
@@ -106,24 +110,24 @@ test("contract queries post rkyv bytes to the configured node", async () => {
   });
   const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
 
-  assert.deepEqual([...(await node.contractCall(`0x${"AB".repeat(32)}`, "gameCount", new Uint8Array([1, 2])))], [9]);
+  assert.deepEqual([...(await node.readContract(`0x${"AB".repeat(32)}`, "gameCount", new Uint8Array([1, 2])))], [9]);
 });
 
 test("a contract query is asked again while the node is busy, and its refusal is the error", async () => {
   const answers = [new Response("", { status: 503 }), new Response(new Uint8Array([7]))];
   const busy = createDuskNode({ fetch: ruskLike({ contract: async () => answers.shift() }).fetch, url: NODE });
-  assert.deepEqual([...(await busy.contractCall("cd".repeat(32), "paused", new Uint8Array()))], [7]);
+  assert.deepEqual([...(await busy.readContract("cd".repeat(32), "paused", new Uint8Array()))], [7]);
   assert.equal(answers.length, 0);
 
   let asked = 0;
   const refusing = createDuskNode({ fetch: ruskLike({ contract: async () => (asked += 1, new Response("Panic: unknown token", { status: 500 })) }).fetch, url: NODE });
-  await assert.rejects(refusing.contractCall("cd".repeat(32), "paused", new Uint8Array()), { message: "Panic: unknown token" });
+  await assert.rejects(refusing.readContract("cd".repeat(32), "paused", new Uint8Array()), { message: "Panic: unknown token" });
   assert.equal(asked, 1);
 });
 
 // Dusk Wallet's own check of a site's gas price (src/ui/notification/app.js
 // on dusk-network/wallet main): "This site chose a high fee" from twice the
-// price it starts from itself, by app-core's defaultGasPrice.
+// price it starts from itself, by defaultGasPrice.
 const walletWarns = (asked, walletPrice) => asked >= walletPrice * 2n;
 
 test("the gas price is the one Dusk Wallet starts from, so its window doesn't call the bridge's fee high", async () => {
@@ -169,7 +173,7 @@ test("the gas price is the one Dusk Wallet starts from, so its window doesn't ca
 test("the node says the network is busy where what waits asks more than the most the price goes up to", async () => {
   const waiting = (mempoolTxs) => createDuskNode({ fetch: ruskLike({ graphql: () => ({ mempoolTxs }) }).fetch, url: NODE });
   const full = (gasPrice, count = 1_000) => Array.from({ length: count }, () => ({ gasLimit: 2_500_000, gasPrice }));
-  // A full mempool at 2,000 Lux: the price stops at 5 Lux, so what's sent may wait. That's said, as app-core's rule says it.
+  // A full mempool at 2,000 Lux: the price stops at 5 Lux, so what's sent may wait. The quote says so.
   assert.deepEqual(defaultGasPrice({ mempool: full(2_000) }), { busy: true, ceiling: 5n, median: 2_000n, minimum: 1n, price: 5n });
   assert.deepEqual(await waiting(full(2_000)).networkGas(), { busy: true, price: 5n });
   // At or under the ceiling, or with room in the next block however high one waits: not busy.
@@ -193,8 +197,8 @@ test("amounts past 2^53 Lux keep every digit, in transactions and in query answe
   const inner = '{"type":"moonlight","value":18446744073709551615,"nonce":19,"deposit":9007199254740993,"fee":{"gas_limit":"5000000","gas_price":"1"},"memo":"12345678901234567890"}';
   const rusk = ruskLike({
     graphql: (selection) =>
-      selection.startsWith("t0:")
-        ? JSON.stringify({ t0: { blockHeight: 10, blockTimestamp: 1_792_980_999, err: null, gasSpent: 1_986_533, id: "a".repeat(64), tx: { json: inner } } })
+      selection.startsWith("ta")
+        ? JSON.stringify({ [`t${"a".repeat(64)}`]: { blockHeight: 10, blockTimestamp: 1_792_980_999, err: null, gasSpent: 1_986_533, id: "a".repeat(64), tx: { json: inner } } })
         : '{"h":{"json":[{"block_height":4688278,"events":[{"topic":"moonlight","data":{"value":12345678901234567891,"memo":"0x"}}]}]}}',
   });
   const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
@@ -204,9 +208,9 @@ test("amounts past 2^53 Lux keep every digit, in transactions and in query answe
   assert.equal(BigInt(tx.json.deposit), 9_007_199_254_740_993n);
   assert.equal(tx.json.nonce, 19);
   assert.equal(tx.json.memo, "12345678901234567890");
-  assert.equal(tx.gasSpent, 1_986_533);
+  assert.equal(tx.gasSpent, 1_986_533n);
 
-  const history = await node.query("h: moonlightHistory(sender: \"x\", fromBlock: 0) { json }");
+  const history = await node.query("query { h: moonlightHistory(sender: \"x\", fromBlock: 0) { json } }");
   assert.equal(BigInt(history.h.json[0].events[0].data.value), 12_345_678_901_234_567_891n);
   assert.equal(history.h.json[0].block_height, 4_688_278);
 
@@ -232,7 +236,7 @@ test("a public balance is read from the node as Lux, without losing digits", asy
   const account = "21n5ncyuJkRr9JRoxvWRLMcqcWxmVSSLdefDMTwQeNyZZikU5dcXuawf9kNuG1CxFvz32oBM965PQ2PCcWrwX8YX9a7fqaaQ6fabDhxW5mveEyAt4LgdY3KLH9iKtSfMMLNz";
   assert.equal(await node.accountBalance(account), 18_446_744_073_709_551_615n);
   assert.deepEqual(calls, [[`https://node.example/on/account:${account}/status`, "POST"]]);
-  await assert.rejects(node.accountBalance("not base58 0OIl"), /base58/u);
+  await assert.rejects(node.accountBalance("not base58 0OIl"), { code: "invalid_input" });
 });
 
 test("a transaction this page sent is waited for until it's confirmed: one that isn't by then says so, and to check the wallet first", async () => {

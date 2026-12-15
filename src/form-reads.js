@@ -3,6 +3,8 @@
 // lands only if no newer read of its kind started since, so a slower, older
 // answer never overwrites a newer one.
 
+import { isNative } from "@dusk-network/protocols/hyperlane";
+
 import { WEI_PER_LUX } from "./format.js";
 import { duskRecipientHash } from "./hyperlane.js";
 
@@ -122,8 +124,8 @@ export function createFormReads({ services, onChange = () => {}, onPrice = () =>
     if (route.signer === "dusk") {
       const [fee, tokenBalance, allowance] = await Promise.all([
         settle(reader.dispatchFee(token, gas.amount && gas.recipient ? { amount: gas.amount, recipient: gas.recipient } : {})),
-        token.native || !dusk ? null : settle(reader.tokenBalance(token, dusk)),
-        token.native || !dusk ? null : reader.allowance(token, dusk).then((value) => ({ value }), () => ({ failed: true })),
+        isNative(token) || !dusk ? null : settle(reader.tokenBalance(token, dusk)),
+        isNative(token) || !dusk ? null : reader.allowance(token, dusk).then((value) => ({ value }), () => ({ failed: true })),
       ]);
       return { allowance: allowance?.value ?? null, ...(allowance?.failed ? { allowanceFailed: true } : {}), fee, tokenBalance };
     }

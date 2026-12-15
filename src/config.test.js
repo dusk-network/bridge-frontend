@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { networks } from "@dusk-network/networks";
-import { decodeBase58 } from "@dusk-network/app-core/account";
-import { duskEvmContracts } from "@dusk-network/app-core/duskevm";
+import { compileDeployment, networks } from "@dusk-network/networks";
+import { decodeBase58 } from "@dusk-network/primitives";
+import { duskEvmContracts } from "@dusk-network/protocols/duskevm";
 
 import { buildRoutes } from "./bridge-routes.js";
 import { loadConfig } from "./config.js";
@@ -129,6 +129,7 @@ test("the Ethereum and BSC routes follow the configured networks", () => {
     VITE_BRIDGE_PROFILE: "mainnet",
     VITE_MIGRATION_NETWORKS: "none",
     VITE_SERVICE_NETWORK: "none",
+    VITE_SERVICE_BRIDGE_ACCOUNT: "unused",
   });
   assert.deepEqual(none.routes, []);
 
@@ -174,6 +175,18 @@ test("the Ethereum and BSC routes follow the configured networks", () => {
   assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "mainnet" }).cfg.evmNetworks.bsc.currency.symbol, "BNB");
   // The deployment's own endpoint for one of the file's chains stands.
   assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "mainnet", VITE_BSC_RPC_URL: "https://bsc.example" }).cfg.evmNetworks.bsc.rpcUrl, "https://bsc.example");
+});
+
+test("bad contract overrides disable the affected routes without selecting a default contract", () => {
+  const { cfg, routes } = withConfig({
+    VITE_BRIDGE_PROFILE: "testnet",
+    VITE_BSC_MIGRATION_CONTRACT: "invalid",
+    VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID: "invalid",
+    VITE_ETHEREUM_TOKEN_CONTRACT: "invalid",
+  });
+  assert.equal(cfg.duskEvm.enabled, false);
+  assert.deepEqual(cfg.duskEvm.missing, ["VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID"]);
+  assert.deepEqual(routes.map(({ id }) => id), ["dusk-to-bsc"]);
 });
 
 test("the gas bound, fee and multicall come from config", () => {
@@ -292,7 +305,7 @@ test("a profile takes everything from its network's file: testnet runs DuskEVM w
 });
 
 test("the bridge's calls are read on the DuskEVM contracts the deployment sets, and the file's otherwise", () => {
-  assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet" }).cfg.network, networks.testnet);
+  assert.deepEqual(withConfig({ VITE_BRIDGE_PROFILE: "testnet" }).cfg.network, compileDeployment("testnet"));
   const set = withConfig({ VITE_BRIDGE_PROFILE: "testnet", ...TESTNET_DUSKEVM }).cfg;
   assert.deepEqual(
     [duskEvmContracts(set.network).bridge, duskEvmContracts(set.network).portal, duskEvmContracts(set.network).messenger],
@@ -317,7 +330,7 @@ test("a payout to BNB Smart Chain is looked for from the address the network's f
   // And its own migration contract is where what a migration paid is read.
   const migrating = withConfig({ VITE_BRIDGE_PROFILE: "mainnet", VITE_BSC_MIGRATION_CONTRACT: `0x${"22".repeat(20)}` }).cfg;
   assert.equal(migrating.network.routes.migrations.find((route) => route.chain === "bsc").contract, `0x${"22".repeat(20)}`);
-  assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "mainnet" }).cfg.network, networks.mainnet);
+  assert.deepEqual(withConfig({ VITE_BRIDGE_PROFILE: "mainnet" }).cfg.network, compileDeployment("mainnet"));
 });
 
 test("DuskEVM's L1 RPC is the one the network's file names, unless a setting names another", () => {
@@ -325,6 +338,7 @@ test("DuskEVM's L1 RPC is the one the network's file names, unless a setting nam
   const keyed = withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSKEVM_RPC_URL: "https://evm.example.org/rpc/?key=abc" }).cfg;
   assert.equal(keyed.duskEvm.l1BridgeRpcUrl, networks.testnet.duskEvm.l1AdapterUrl);
   assert.equal(keyed.duskEvm.enabled, true);
+  assert.equal(keyed.duskEvm.rpcUrl, "https://evm.example.org/rpc/?key=abc");
   assert.equal(withConfig({ VITE_BRIDGE_PROFILE: "testnet", VITE_DUSKEVM_L1_BRIDGE_RPC_URL: "https://l1.example.org/" }).cfg.duskEvm.l1BridgeRpcUrl, "https://l1.example.org/");
 });
 

@@ -15,15 +15,14 @@
 //     delivery and, on Dusk, the transaction that delivered it and the
 //     escrow its account claims.
 
-import { readFile } from "node:fs/promises";
+import { HYPERLANE_GAS, isNative } from "@dusk-network/protocols/hyperlane";
 
 globalThis.__DUSK_BRIDGE_CONFIG__ = { VITE_BRIDGE_PROFILE: "testnet" };
 const { loadConfig } = await import("../src/config.js");
 const { buildRoutes } = await import("../src/bridge-routes.js");
-const { createDriverLoader } = await import("../src/data-driver.js");
 const { createDuskNode } = await import("../src/dusk-node.js");
 const { formatDusk, formatToken } = await import("../src/format.js");
-const { HYPERLANE_GAS, duskRecipientHash } = await import("../src/hyperlane.js");
+const { duskRecipientHash } = await import("../src/hyperlane.js");
 const { createHyperlaneReads } = await import("../src/hyperlane-reads.js");
 const { parseAmount } = await import("../src/quote.js");
 const { resolveTransfer } = await import("../src/resolve.js");
@@ -34,8 +33,7 @@ const { backLine } = await import("./hyperlane-live-lines.mjs");
 const cfg = loadConfig();
 const node = createDuskNode({ url: cfg.dusk.nodeUrl });
 const rpc = createRpc({ [cfg.hyperlane.network]: cfg.evmNetworks[cfg.hyperlane.network].rpcUrl });
-const loadDriver = createDriverLoader({ fetch: async (url) => new Response(await readFile(new URL(`../public${url}`, import.meta.url))) });
-const reads = createHyperlaneReads({ cfg, loadDriver, node, rpc });
+const reads = createHyperlaneReads({ cfg, node, rpc });
 
 async function check(account, address, typed = "1") {
   if (!duskRecipientHash(account) || !/^0x[0-9a-f]{40}$/iu.test(address ?? "")) throw new Error("Give a Dusk account and a Sepolia address.");
@@ -48,22 +46,22 @@ async function check(account, address, typed = "1") {
     const { lux: amount } = parseAmount(typed, token.decimals);
     const [fee, held, approved, evm] = await Promise.all([
       reads.dispatchFee(token, { amount, recipient: address }),
-      token.native ? dusk : reads.tokenBalance(token, account),
-      token.native ? null : reads.allowance(token, account),
+      isNative(token) ? dusk : reads.tokenBalance(token, account),
+      isNative(token) ? null : reads.allowance(token, account),
       reads.evmState(token, address),
     ]);
     // No delivery fee read: no estimate of the call it's the value of.
     const gas = evm.deliveryFeeWei === null ? null : await reads.transferGas(token, { amount, owner: address, recipient: duskRecipientHash(account), value: evm.deliveryFeeWei });
     const booked = await reads.checkRoute(token).then(() => reads.checkMailbox(token, fee)).then(() => "", (error) => error.message);
-    const approves = !token.native && approved < amount;
+    const approves = !isNative(token) && approved < amount;
     const fees = fee + (HYPERLANE_GAS.transfer.limit + (approves ? HYPERLANE_GAS.approve.limit : 0n)) * price;
-    const out = token.native ? amount + fees : fees;
+    const out = isNative(token) ? amount + fees : fees;
     const held_ = escrow.find((each) => each.token === token);
     const claim = held_.registered ? 0n : HYPERLANE_GAS.claim.limit * price;
     duskNeeded += out + claim;
     console.log(`\n${token.symbol}, ${formatToken(amount, token)} each way`);
     console.log(`  Route: ${booked || "as the book names it, with room in the Mailbox"}.`);
-    console.log(`  To Sepolia: bridge fee ${formatDusk(fee)}${approves ? ", an approval first" : ""}; it takes up to ${formatDusk(out)} from the account${token.native ? "" : ` and ${formatToken(amount, token)} (it holds ${formatToken(held, token)}${held < amount ? ", too little" : ""})`}.`);
+    console.log(`  To Sepolia: bridge fee ${formatDusk(fee)}${approves ? ", an approval first" : ""}; it takes up to ${formatDusk(out)} from the account${isNative(token) ? "" : ` and ${formatToken(amount, token)} (it holds ${formatToken(held, token)}${held < amount ? ", too little" : ""})`}.`);
     console.log(backLine({ amount, evm, gas, token }));
     console.log(`  Escrow on Dusk: ${held_.registered ? "the account is registered: transfers arrive directly" : `the first transfer waits for a claim, up to ${formatDusk(claim)}`}${held_.pending ? `; ${formatToken(held_.pending, token)} waits now` : ""}.`);
   }

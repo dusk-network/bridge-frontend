@@ -1,4 +1,4 @@
-import { TRANSFER_GAS } from "@dusk-network/app-core/gas";
+import { TRANSFER_GAS } from "@dusk-network/primitives";
 import { formatUnits } from "viem";
 import { config } from "./config.js";
 import { gasAtNodePrice } from "./gas.js";

@@ -3,19 +3,18 @@
 // balances, prices and gas estimates come in, so it's the same before and
 // after the wallet opens.
 
-import { normalizeAmount, parseDusk, readAmount } from "@dusk-network/app-core/amounts";
-import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/app-core/duskevm";
-import { DEPOSIT_GAS, TRANSFER_GAS, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/app-core/gas";
+import { DEPOSIT_GAS, TRANSFER_GAS, U64_MAX, normalizeAmount, parseDusk, readAmount, withdrawalGasLimit as withdrawalStepGas } from "@dusk-network/primitives";
+import { beforeProofText, claimAfterProving, claimText } from "@dusk-network/protocols/duskevm";
+import { HYPERLANE_GAS, isNative } from "@dusk-network/protocols/hyperlane";
 
 import { WEI_PER_LUX, aboutFee, decimalSeparator, formatDateTime, formatDusk, formatLux, formatMaxFeeWei, formatShort, formatToken, formatUnitsGrouped, upToFee } from "./format.js";
-import { HYPERLANE_GAS, U64_MAX } from "./hyperlane.js";
 import { gasCoin, networkName, routeUnits, tokenName } from "./names.js";
 import { routeTime, routeTimeText } from "./route-times.js";
 
 /**
  * The typed amount in plain form, or why it can't be read. One that could
  * mean either of two amounts ("1,234", "1.234") is asked about in every
- * language, in the wallets' words (@dusk-network/app-core/amounts,
+ * language, in the wallets' words (@dusk-network/primitives,
  * `readAmount`), so what is sent never differs from what was meant.
  */
 function plainTyped(value) {
@@ -312,7 +311,7 @@ function hyperlaneQuote(route, amount, ctx) {
 
   if (route.signer === "dusk") {
     const read = ctx.hyperlane ?? {};
-    const native = Boolean(route.hyperlane?.native);
+    const native = isNative(route.hyperlane);
     const fee = read.fee ?? null;
     const allowance = read.allowance ?? null;
     // What the route may take already decides the steps: an approval not read

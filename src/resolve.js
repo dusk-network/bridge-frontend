@@ -4,10 +4,10 @@
 // the migration chains for an EVM hash, in the order the hash's form
 // suggests.
 
-import { parseWithdrawalReceipt } from "@dusk-network/app-core/duskevm-withdrawals";
-import { BRIDGE_FUNCTIONS } from "@dusk-network/app-core/duskevm";
+import { memoText } from "@dusk-network/primitives";
+import { parseWithdrawalReceipt } from "@dusk-network/protocols/duskevm-withdrawals";
+import { BRIDGE_FUNCTIONS } from "@dusk-network/protocols/duskevm";
 
-import { memoText } from "./dusk-node.js";
 import { canonicalHash } from "./permalink.js";
 import { networkName } from "./names.js";
 
@@ -41,9 +41,9 @@ export async function resolveTransfer(input, { cfg, node, rpc }) {
     // Hyperlane: a transfer on one of its routes, or a step that isn't the transfer.
     const contract = lower(call?.contractId).replace(/^0x/u, "");
     for (const token of cfg.hyperlane?.tokens ?? []) {
-      if (contract === token.dusk.route && call.fnName === "transfer_remote") return { hash: bare, routeId: token.routes.out };
-      if (contract === token.dusk.route) return { message: `That's a claim on Dusk. Open the transfer by its ${networkName(cfg, cfg.hyperlane.network)} transaction instead.` };
-      if (contract === token.dusk.token && call.fnName === "approve")
+      if (contract === token.route && call.fnName === "transfer_remote") return { hash: bare, routeId: token.routes.out.id };
+      if (contract === token.route) return { message: `That's a claim on Dusk. Open the transfer by its ${networkName(cfg, cfg.hyperlane.network)} transaction instead.` };
+      if (contract === token.token && call.fnName === "approve")
         return { message: "That's the approval. The transfer starts with the step after it: look that one up instead." };
     }
     if (call && cfg.duskEvm.enabled) {
@@ -88,9 +88,9 @@ export async function resolveTransfer(input, { cfg, node, rpc }) {
     if (cfg.hyperlane?.enabled && !migrationsOnly) {
       try {
         const tx = await rpc(cfg.hyperlane.network, "eth_getTransactionByHash", [hash]);
-        const token = tx && cfg.hyperlane.tokens.find((each) => lower(each.evm.token) === lower(tx.to));
+        const token = tx && cfg.hyperlane.tokens.find((each) => lower(each.evmToken) === lower(tx.to));
         if (token) {
-          if (lower(tx.input).startsWith(TRANSFER_REMOTE)) return { hash, routeId: token.routes.in };
+          if (lower(tx.input).startsWith(TRANSFER_REMOTE)) return { hash, routeId: token.routes.in.id };
           return { message: `That ${networkName(cfg, cfg.hyperlane.network)} transaction isn't a transfer to Dusk.` };
         }
       } catch {

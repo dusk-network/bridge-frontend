@@ -2,7 +2,7 @@
 // from each chain's public RPC: the wallet isn't asked to switch chains just
 // so the page can read.
 
-import { withdrawalCall } from "@dusk-network/app-core/duskevm-withdrawals";
+import { withdrawalCall } from "@dusk-network/protocols/duskevm-withdrawals";
 import { erc20Abi as ERC20 } from "@dusk/evm-sdk";
 import { decodeFunctionResult, encodeFunctionData, parseAbi, toHex } from "viem";
 

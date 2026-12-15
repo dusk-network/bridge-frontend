@@ -5,8 +5,10 @@
 // are asked only for accounts, signatures and sends, but for Hyperlane's
 // Sepolia reads, which go through the EVM wallet while it's on Sepolia.
 
-import { topGap } from "@dusk-network/app-core/history";
-import { toDuskName } from "@duskdomains/sdk/names";
+import { U64_MAX } from "@dusk-network/primitives";
+import { normalizeDuskName } from "@dusk-network/protocols/domains";
+import { topGap } from "@dusk-network/protocols/history";
+import { HYPERLANE_GAS, isNative } from "@dusk-network/protocols/hyperlane";
 
 import { entryId, minedTransfer, readActivity, recordActivity, saveActivity, updateActivity, useActivityNetwork } from "./activity.js";
 import { NOTICE_WORDS, createArrivalNotice, createEndWatch } from "./arrival-notice.js";
@@ -30,7 +32,7 @@ import { createFormReads } from "./form-reads.js";
 import { createMotion, foldSections } from "./motion.js";
 import { WEI_PER_LUX, amountForInput, amountForUnits, formatDusk, formatLux, formatDuskPlain, formatToken, formatUnitsGrouped, upToFee } from "./format.js";
 import { maxFee } from "./gas.js";
-import { HYPERLANE_GAS, U64_MAX, duskRecipientHash } from "./hyperlane.js";
+import { duskRecipientHash } from "./hyperlane.js";
 import { inboundCharge, sendToDusk } from "./hyperlane-evm.js";
 import { approveRequest, claimRequest, feeChanged, transferRemoteRequest } from "./hyperlane-requests.js";
 import { callDetails, claimKey, escrowOnTheWay, evmReviewParts, heldFor, nowHeld, rebuilding, recheckApproval, recheckClaim, withClaimSent } from "./hyperlane-review.js";
@@ -574,7 +576,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     const form = state.form;
     const route = formRoute();
     // The typed .dusk name, as Dusk Domains spells it, where it can be one.
-    const name = toDuskName(form?.recipientInput ?? "");
+    const name = normalizeDuskName(form?.recipientInput ?? "");
     if (!route || route.to.kind !== "dusk" || !name || !services.names) return;
     const known = form.lookups[name];
     // An answer is used for a minute; a failed lookup is tried again.
@@ -688,7 +690,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       route.mode === "hyperlane"
         ? route.signer === "evm"
           ? reads.hyperlane?.evm?.balance
-          : route.hyperlane.native
+          : isNative(route.hyperlane)
             ? reads.duskBalance
             : reads.hyperlane?.tokenBalance
         : route.signer === "dusk"
@@ -797,7 +799,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       from: {
         balance: balance.text,
         balanceExact: balance.exact,
-        balanceLabel: route.signer === "dusk" && !(route.mode === "hyperlane" && !route.hyperlane.native) ? "Public balance" : "Balance",
+        balanceLabel: route.signer === "dusk" && !(route.mode === "hyperlane" && !isNative(route.hyperlane)) ? "Public balance" : "Balance",
         family: routeFamily(routes, route, "from"),
         fixed: fixedSide(choices.from),
         net: netOf(route.from.id),
@@ -847,10 +849,10 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       held: waiting.map((each) => ({
         account: own ? "" : account,
         amount: formatToken(each.pending, each.token),
-        route: each.token.routes.in,
-        sent: claimWatch.pending(claimKey(each.token.routes.in, account)) ? "Claim sent, waiting for Dusk" : "",
+        route: each.token.routes.in.id,
+        sent: claimWatch.pending(claimKey(each.token.routes.in.id, account)) ? "Claim sent, waiting for Dusk" : "",
       })),
-      link: noFee ? pageUrl(moveHref(waiting[0].token.routes.in, { to: account })) : "",
+      link: noFee ? pageUrl(moveHref(waiting[0].token.routes.in.id, { to: account })) : "",
       owner: own ? "" : duskPartyName(account, typedRecipient(formRoute())) || short(account),
     };
   }
@@ -1927,7 +1929,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
     // Whether an approval comes first isn't known until the route's allowance is read: no review before.
     if (quote.steps === null) return null;
     // The route that an approval lets take the amount, in full: the security check of an approval.
-    const spender = { address: route.hyperlane.dusk.route, name: `the bridge's ${route.token.symbol} route` };
+    const spender = { address: route.hyperlane.route, name: `the bridge's ${route.token.symbol} route` };
     return { steps: [...(quote.steps === 2 ? [duskStep(approveStep(amount, { spender }))] : []), ...fromDusk.parts({ amount }).steps] };
   }
 
@@ -2053,7 +2055,7 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
   }
 
   /** A Dusk request with its call, as the review lists it to check against Dusk Wallet where the wallet can't read it. */
-  const withCall = async (route, request) => ({ call: await callDetails(request, { cfg, reads: services.hyperlane, token: route.hyperlane }), request });
+  const withCall = async (route, request) => ({ call: await callDetails(request, { cfg, token: route.hyperlane }), request });
 
   /** Puts the claim `request` on its review, with what it pays out and its `call`. */
   function showClaim(review, route, { call, request }) {

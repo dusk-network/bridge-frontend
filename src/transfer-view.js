@@ -4,9 +4,9 @@
 // and how long the route takes on this network; no balances, no network
 // requests.
 
-import { isDuskError } from "@dusk/connect";
-import { claimText, evmAddressOf } from "@dusk-network/app-core/duskevm";
-import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/app-core/format";
+import { isDuskError } from "@dusk-network/connect";
+import { claimText, evmAddressOf } from "@dusk-network/protocols/duskevm";
+import { durationWords, formatContractId, formatEvmAddress, shortAccount } from "@dusk-network/primitives";
 
 import { isOutcomeUnknownError, isPopupBlockedCancelledError } from "./dusk-wallet.js";
 import {

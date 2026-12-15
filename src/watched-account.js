@@ -3,7 +3,7 @@
 // connected account's. Nothing can be sent from it. Kept per network, in
 // this browser only.
 
-import { isDuskName } from "@duskdomains/sdk/names";
+import { isDuskName } from "@dusk-network/protocols/domains";
 
 import { pageStorage } from "./page-storage.js";
 import { checkDuskRecipient } from "./recipient.js";

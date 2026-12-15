@@ -4,11 +4,11 @@ import test from "node:test";
 import { encodeDuskExternalAssetRecipient } from "@dusk/evm-sdk";
 import { encodeAbiParameters, pad } from "viem";
 
-import { ETH_BRIDGE_INITIATED_TOPIC } from "@dusk-network/app-core/duskevm-withdrawals";
-import { createArchive } from "@dusk-network/app-core/history";
+import { ETH_BRIDGE_INITIATED_TOPIC } from "@dusk-network/protocols/duskevm-withdrawals";
+import { createArchive } from "@dusk-network/protocols/history";
 import { networks } from "@dusk-network/networks";
-import { decodeBase58 } from "@dusk-network/app-core/account";
-import { encodeDepositArgs, evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { decodeBase58 } from "@dusk-network/primitives";
+import { encodeDepositArgs, evmAddressOf } from "@dusk-network/protocols/duskevm";
 
 import { saveActivity } from "./activity.js";
 import {
@@ -272,7 +272,7 @@ function memoryStorage(items = new Map()) {
 }
 
 /**
- * A Dusk archive node as @dusk-network/app-core/history asks it: the
+ * A Dusk archive node as @dusk-network/protocols/history asks it: the
  * account's `entries` up to the last finalized block, 50 a page, and each
  * transaction's `details`. `calls` keeps each request; `before` hears each
  * one first, and answers it instead when it gives a response.

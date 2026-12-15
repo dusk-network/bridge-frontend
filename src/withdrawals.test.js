@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
+import { encodeU32, encodeU64 as u64 } from "@dusk-network/contracts/codecs";
+import { driverJson } from "@dusk-network/contracts/driver";
+import { WithdrawalError } from "@dusk-network/protocols/duskevm-withdrawals";
 import { networks } from "@dusk-network/networks";
-import { evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { evmAddressOf } from "@dusk-network/protocols/duskevm";
 import { encodeAbiParameters, keccak256, toHex, toRlp } from "viem";
 
-import { driverJson, loadDataDriver } from "./data-driver.js";
 import { buildContractCallRequest } from "./dusk-wallet.js";
 import { WITHDRAWAL_GAS_REFUSAL } from "./gas.js";
 import { NOT_A_DUSK_WITHDRAWAL, PROVED_BY_ANOTHER_ACCOUNT, createPageWithdrawals, inWords } from "./withdrawals.js";
-import { TIP, TX, messagePassedLog, receiptOf, u256, withdrawalInput } from "./withdrawals.fixtures.js";
-import { cfg } from "./test-helpers/profiles.js";
+import { TIP, TX, fetchPortal, messagePassedLog, portalDriver, receiptOf, u256, withdrawalInput } from "./withdrawals.fixtures.js";
+import { cfg, profile } from "./test-helpers/profiles.js";
 
 const { anchor_state_registry: REGISTRY, dispute_game_factory: FACTORY, optimism_portal: PORTAL } = networks.testnet.duskEvm.contracts;
 const HUB = "d5".repeat(32);
@@ -27,20 +27,7 @@ const NODES = [toRlp(["0x20", "0x01"])];
 const ZERO = `0x${"00".repeat(32)}`;
 const ROOT = keccak256(encodeAbiParameters(Array(4).fill({ type: "bytes32" }), [ZERO, BLOCK.stateRoot, STORAGE, BLOCK.hash]));
 const bytes = (hex) => Array.from(Buffer.from(hex.slice(2), "hex"));
-const u64 = (n) => {
-  const out = new Uint8Array(8);
-  new DataView(out.buffer).setBigUint64(0, BigInt(n), true);
-  return out;
-};
-
-// The Portal's own driver for the calls a wallet signs; its reads, and the
-// factory's, go in and out as JSON here, as the chain below answers them.
-const portalDriver = await loadDataDriver(await readFile(new URL("../public/drivers/optimism_portal_dd_opt.wasm", import.meta.url)));
-const SIGNED = new Set(["proveWithdrawalTransaction", "finalizeWithdrawalTransaction"]);
-const json = (real = null) => ({
-  decodeOutputFn: (_fn, out) => JSON.parse(new TextDecoder().decode(out)),
-  encodeInputFn: (fn, input) => (real && SIGNED.has(fn) ? real.encodeInputFn(fn, input) : new TextEncoder().encode(input)),
-});
+const driver = await portalDriver();
 
 /**
  * Testnet's 1,008 DUSK withdrawal, proved by `ME` (`provenAt`, in the
@@ -50,37 +37,39 @@ const json = (real = null) => ({
  */
 function chain({ provenAt = 45_252_320n } = {}) {
   const asked = [];
+  // One factory result with a 32-byte extra-data prefix, then its two vector headers.
+  const latest = Uint8Array.of(...u256(L2), ...u256(0), ...Array(12).fill(0), ...GAME, ...bytes(ROOT), ...u64(45_250_000),
+    ...encodeU32(2 ** 32 - 136), ...encodeU32(32), ...encodeU32(2 ** 32 - 112), ...encodeU32(1));
   const answers = {
     [FACTORY.contractId]: {
-      findLatestGames: () => [{ extra_data: u256(L2), index: u256(0), metadata: [...Array(12).fill(0), ...GAME], root_claim: bytes(ROOT), timestamp: 45_250_000 }],
-      gameAtIndex: () => ({ gameProxy: GAME }),
+      findLatestGames: () => latest,
+      gameAtIndex: () => [...u64(45_250_000), ...encodeU32(8), ...GAME],
       gameContractId: () => bytes(`0x${HUB}`),
       gameCount: () => u256(1),
-      gameMetadataAtIndex: () => ({ extraData: [], l2SequenceNumber: u256(L2), rootClaim: bytes(ROOT) }),
+      gameMetadataAtIndex: () => [...bytes(ROOT), ...u256(0), ...u256(L2), ...encodeU32(2 ** 32 - 96), ...encodeU32(0)],
       virtualGameHubId: () => bytes(`0x${HUB}`),
     },
     [HUB]: { createdAtForGame: () => u64(45_250_000), maxClockDuration: () => u64(302_400), resolvedAtForGame: () => u64(45_555_010), statusForGame: () => Uint8Array.of(2) },
     [PORTAL.contractId]: {
-      checkWithdrawal: () => null,
-      disputeGameBlacklist: () => false,
+      checkWithdrawal: () => [],
+      disputeGameBlacklist: () => [0],
       disputeGameFinalityDelaySeconds: () => u256(302_400),
-      finalizedWithdrawals: () => false,
+      finalizedWithdrawals: () => [0],
       numProofSubmitters: () => u256(provenAt ? 1 : 0),
       proofMaturityDelaySeconds: () => u256(604_800),
-      provenWithdrawals: ([, who]) => {
+      provenWithdrawals: (input) => {
+        assert.equal(input.length, 52);
+        const who = input.slice(32);
         asked.push(`0x${Buffer.from(who).toString("hex")}`);
-        return { disputeGameProxy: provenAt ? GAME : Array(20).fill(0), timestamp: Number(provenAt) };
+        return [...(provenAt ? GAME : Array(20).fill(0)), 0, 0, 0, 0, ...u64(provenAt)];
       },
-      respectedGameType: () => 8,
+      respectedGameType: () => encodeU32(8),
     },
     [REGISTRY.contractId]: { isGameProper: () => Uint8Array.of(1), isGameRespected: () => Uint8Array.of(1), respectedGameTypeUpdatedAt: () => u64(0) },
   };
-  const raw = new Set([HUB, REGISTRY.contractId]);
   const fetch = async (url, init) => {
     const [, id, fn] = /\/on\/contracts:([0-9a-f]{64})\/(\w+)$/u.exec(String(url));
-    const input = raw.has(id) ? null : JSON.parse(new TextDecoder().decode(init.body));
-    const out = answers[id][fn](input);
-    return new Response(raw.has(id) ? out : JSON.stringify(out));
+    return new Response(Uint8Array.from(answers[id][fn](init.body)));
   };
   const rpc = async (_network, method) =>
     ({
@@ -89,17 +78,22 @@ function chain({ provenAt = 45_252_320n } = {}) {
       eth_getTransactionReceipt: receiptOf(messagePassedLog),
     })[method];
   const node = { gasPrice: async () => 2n, latestBlock: async () => TIP };
-  const drivers = { disputeGameFactory: json(), optimismPortal: json(portalDriver) };
-  return { asked, connected: () => null, drivers, fetch, maxBatch: 64, node, rpc };
+  const loaded = [];
+  const fetchDriver = async (url) => {
+    loaded.push(url);
+    return fetchPortal(url);
+  };
+  return { asked, fetch, fetchDriver, loaded, maxBatch: 64, node, rpc };
 }
 
 test("a claim is the call the package checked, at the gas price the page quoted", async () => {
-  const withdrawals = createPageWithdrawals(cfg, chain());
+  const setup = chain();
+  const withdrawals = createPageWithdrawals(cfg, setup);
 
   const { claim, decoded, request } = await withdrawals.request("finalize", TX, { price: 1n, submitter: ME });
 
   // The withdrawal as the Portal's driver encodes it, as the page sent it before.
-  assert.deepEqual(request.fnArgs, portalDriver.encodeInputFn("finalizeWithdrawalTransaction", driverJson(withdrawalInput(messagePassedLog))));
+  assert.deepEqual(request.fnArgs, driver.encodeInputFn("finalizeWithdrawalTransaction", driverJson(withdrawalInput(messagePassedLog))));
   assert.deepEqual(
     { ...request, fnArgs: undefined },
     {
@@ -115,19 +109,42 @@ test("a claim is the call the package checked, at the gas price the page quoted"
   assert.equal("deposit" in buildContractCallRequest(request), false);
   // Without a quoted price, the node's.
   assert.equal((await withdrawals.request("finalize", TX, { submitter: ME })).request.gas.price, "2");
+  assert.deepEqual(setup.loaded, []);
 });
 
 test("a proof says when it can be claimed, and is the package's checked call", async () => {
-  const withdrawals = createPageWithdrawals(cfg, chain({ provenAt: 0n }));
+  const setup = chain({ provenAt: 0n });
+  const withdrawals = createPageWithdrawals(cfg, setup);
+  await withdrawals.status(TX, { submitter: ME });
+  assert.deepEqual(setup.loaded, []);
 
   const { claim, decoded, request } = await withdrawals.request("prove", TX, { price: 1n, submitter: ME });
 
+  assert.deepEqual(setup.loaded, [cfg.duskEvm.optimismPortalDriver.url]);
   const proof = { latest_blockhash: bytes(BLOCK.hash), message_passer_storage_root: bytes(STORAGE), state_root: bytes(BLOCK.stateRoot), version: bytes(ZERO) };
-  assert.deepEqual(request.fnArgs, portalDriver.encodeInputFn("proveWithdrawalTransaction", driverJson([withdrawalInput(messagePassedLog), u256(0), proof, NODES.map(bytes)])));
+  assert.deepEqual(request.fnArgs, driver.encodeInputFn("proveWithdrawalTransaction", driverJson([withdrawalInput(messagePassedLog), u256(0), proof, NODES.map(bytes)])));
   assert.deepEqual([request.fnName, request.display.label, request.gas], ["proveWithdrawalTransaction", "Prove a DuskEVM withdrawal", { limit: "51000000", price: "1" }]);
   assert.deepEqual([decoded.kind, decoded.disputeGameIndex, decoded.recipient.account], ["prove", 0n, PAID]);
   // Its game resolved long ago: claimable exactly the Portal's maturity after it's proved.
-  assert.deepEqual(claim, { at: Number(TIP.timestamp + 604_800n) * 1_000, exact: true, overdue: false });
+  assert.deepEqual(claim, { at: (TIP.timestamp + 604_800) * 1_000, exact: true, overdue: false });
+});
+
+test("a proof uses the deployment's Portal URL and refuses bytes that do not match its pin", async () => {
+  const url = "https://drivers.example/portal.wasm";
+  const custom = profile("testnet", {
+    VITE_DUSKEVM_OPTIMISM_PORTAL_DATA_DRIVER_URL: url,
+    VITE_DUSKEVM_OPTIMISM_PORTAL_DATA_DRIVER_SHA256: "00".repeat(32),
+  });
+  const fetched = [];
+  const withdrawals = createPageWithdrawals(custom, {
+    ...chain({ provenAt: 0n }),
+    fetchDriver: async (target) => {
+      fetched.push(target);
+      return fetchPortal(cfg.duskEvm.optimismPortalDriver.url);
+    },
+  });
+  await assert.rejects(withdrawals.request("prove", TX, { submitter: ME }), /SHA-256 mismatch/u);
+  assert.deepEqual(fetched, [url]);
 });
 
 test("a check is for the account given, else Dusk Wallet's, else the withdrawal's recipient's", async () => {

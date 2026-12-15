@@ -2,14 +2,14 @@
 // checked without a browser. The controller fetches and stores; views.js
 // writes the HTML.
 
-import { transferLedger } from "@dusk-network/app-core/bridge";
-import { claimAfterProving, claimText } from "@dusk-network/app-core/duskevm";
-import { aboutTime, durationWords, formatEvmAddress } from "@dusk-network/app-core/format";
+import { aboutTime, durationWords, formatEvmAddress } from "@dusk-network/primitives";
+import { transferLedger } from "@dusk-network/protocols/bridge";
+import { claimAfterProving, claimText } from "@dusk-network/protocols/duskevm";
+import { HYPERLANE_GAS } from "@dusk-network/protocols/hyperlane";
 
 import { explorerAddressUrl } from "./contracts.js";
 import { groupTransfers, shownFor } from "./discovery.js";
 import { WEI_PER_LUX, aboutFee, formatDateTime, formatDusk, formatLux, formatMaxFeeWei, formatShort, formatToken, formatTokenShort, formatUnitsGrouped, upToFee } from "./format.js";
-import { HYPERLANE_GAS } from "./hyperlane.js";
 import { gasCoin, networkName, routeTitle, routeUnits, tokenName } from "./names.js";
 import { transferHref } from "./permalink.js";
 import { buildQuote, reviewFees, routeDuskFees, withdrawalStepMax } from "./quote.js";

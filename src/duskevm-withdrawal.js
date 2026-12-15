@@ -1,4 +1,4 @@
-import { withdrawalCall } from "@dusk-network/app-core/duskevm-withdrawals";
+import { withdrawalCall } from "@dusk-network/protocols/duskevm-withdrawals";
 
 import { duskToLux } from "./amount.js";
 import { config } from "./config.js";

@@ -61,11 +61,11 @@ on testnet.
 
 The routes, and everything they use, come from the network's file in
 [`@dusk-network/networks`](https://www.npmjs.com/package/@dusk-network/networks),
-pinned to an exact version, as the web wallet, the wallet extension and the
-explorer take them: the chains and their endpoints, the migration contracts,
+compiled with this deployment's overrides by `compileDeployment`. These include
+the chains and their endpoints, the migration contracts,
 the bridge account and its fee, the accounts that pay out each chain's
 migrations (on mainnet `2427XSRs…` for Ethereum, and for BSC, mainnet's and
-testnet's, the Dusk → BSC bridge account), DuskEVM's contracts, predeploys and drivers, and whether a
+testnet's, the Dusk → BSC bridge account), DuskEVM's contracts, predeploys and Portal driver, and whether a
 route runs. DuskEVM's routes appear where the file has them: testnet, and
 mainnet once DuskEVM is live there.
 
@@ -100,18 +100,13 @@ network file's chain with its ID, so it keeps one name, its RPC and its
 explorer. Testnet has no route of its own to Sepolia: its migration and
 payout run to its BSC test chain.
 
-Its address book is the deployment's record,
+`@dusk-network/networks` supplies the Hyperlane address book from
 `deploy/out/dusk-testnet-sepolia/deployment.json` in
-[hyperlane-dusk](https://github.com/dusk-network/hyperlane-dusk), copied into
-`src/hyperlane-testnet.json` under the record's own paths, with the record's
-sha256: each side's Mailbox, Dusk's gas paymaster, and per token its route,
-its token on Dusk and its token on Sepolia. Nothing is derived.
-`node scripts/check-hyperlane-book.mjs <deployment.json>` compares the two.
-Mainnet has no deployment. The Hyperlane data driver
-(`public/drivers/hyperlane_dusk_data_driver.wasm`, built from hyperlane-dusk
-at ef912e9 with `make data-driver`) is pinned by its SHA-256 and runs only
-when it matches; it writes the routes' and Mailboxes' queries and reads their
-answers and events.
+[hyperlane-dusk](https://github.com/dusk-network/hyperlane-dusk).
+Run `node scripts/check-hyperlane-book.mjs <deployment.json>` to check the
+compiled contracts and domains against that record. Mainnet has no deployment.
+`@dusk-network/protocols/hyperlane` uses TypeScript codecs for Dusk contract
+reads, calls and events.
 
 On the card, a pair that moves more than one token offers them beside the
 amount; where a chain's own DUSK route runs beside Hyperlane's DUSK, each
@@ -304,7 +299,7 @@ number of requests per visit, and what was read is kept per network and
 account so the next visit asks only for what is new.
 
 - **The Dusk account**: its archive history, synced by
-  `@dusk-network/app-core/history` from the newest block down in windows
+  `@dusk-network/protocols/history` from the newest block down in windows
   that widen while they hold little, each step kept as it lands so the next
   visit carries on. A node on another chain (a reset testnet) starts it over.
   It gives the account's deposits into DuskEVM, its transfers to the bridge
@@ -314,7 +309,7 @@ account so the next visit asks only for what is new.
   for, so its payouts aren't listed).
 - **The EVM address**: DuskEVM's L2 bridge event `ETHBridgeInitiated` filtered
   by sender, 100,000 blocks (the RPC's limit) per request from the newest
-  down, synced by `@dusk-network/app-core/duskevm-withdrawals`. Each
+  down, synced by `@dusk-network/protocols/duskevm-withdrawals`. Each
   withdrawal's Dusk recipient is decoded from its `extraData`. And the
   transfers from Dusk that pay it, from any account: those to a bridge account
   with the address as the memo, from the archive's memo index
@@ -326,7 +321,7 @@ account so the next visit asks only for what is new.
 Every entry is rebuilt from its route and source transaction hash, so a
 receipt link or a looked-up hash opens the same transfer on any device.
 Which payout or credit is a transfer's comes from
-`@dusk-network/app-core/bridge`. A transfer on its way is checked every 15
+`@dusk-network/protocols/bridge`. A transfer on its way is checked every 15
 seconds, every minute while the page is in the background, and every 5
 seconds while its receipt is open around when it usually arrives: from a
 minute before its usual time until five minutes after. An approval or a
@@ -358,11 +353,13 @@ nothing, and says so.
   times, the claim date, and the next action. Readiness is read from the
   Portal and dispute-game state, never inferred from elapsed time. Where each
   one is, its proof and its claim come from
-  `@dusk-network/app-core/duskevm-withdrawals`, which reads every call back
+  `@dusk-network/protocols/duskevm-withdrawals`, which reads every call back
   against the withdrawal before the page hands it to Dusk Wallet.
+  Only `proveWithdrawalTransaction` loads the pinned Portal driver.
+  Status checks and claims use TypeScript codecs.
 
 The claim date is when the Portal takes the claim, worked out as every Dusk
-app does (`@dusk-network/app-core/duskevm`): the later of the proof plus the
+app does (`@dusk-network/protocols/duskevm`): the later of the proof plus the
 Portal's proof maturity delay, and the proof's dispute game's resolution plus
 its finality delay. Both are read on Dusk, from the Portal and the game's hub,
 in one Multicall for Dusk query (once a check knows the proof's game). The
@@ -430,7 +427,7 @@ where it's past `VITE_GAS_LIMIT_UPPER`. Transfers to the bridge account
 carry the wallet's public-transfer limit, 2.5M, at the same price. The quote
 shows each limit as "up to", as Dusk Wallet does.
 
-That price is the wallets' one rule (`@dusk-network/app-core/gas`,
+That price is the wallets' one rule (`@dusk-network/primitives`,
 `defaultGasPrice`), read from what waits in the node's mempool
 (`mempoolTxs`): the network's minimum, 1 Lux, while it all fits in the next
 block, else its median, at most 5 Lux. It isn't the node's `gas-price`
@@ -438,7 +435,7 @@ median, which one transaction waiting at a high price sets: Dusk Wallet
 calls a site's price of twice its own or more a high fee. The page asks the
 price it last read: the quote, the review and the request all use it, so
 each step shows one fee. Where the median is past the 5 Lux the price stops
-at, the network is busy (`busy`, as app-core says it): what's signed on Dusk
+at, the network is busy (`busy`, from `defaultGasPrice`): what's signed on Dusk
 may wait, and the card, under its route line, and the review say "Network
 busy: this may take longer" in amber, as they say a bridge fee more than the
 amount. It blocks nothing.
@@ -474,13 +471,13 @@ VITE_BRIDGE_PROFILE=testnet
 pauses any of their routes by ID (`dusk-to-sepolia-usdd`).
 
 The page writes times, IDs and fees as every Dusk app does
-(`@dusk-network/app-core/format`): times in English words on the viewer's
+(`@dusk-network/primitives`): times in English words on the viewer's
 clock, with the zone ("Today, 14:05 CET", "28 Oct, 14:05 CET", the year
 only where it isn't this one); Dusk contract IDs without 0x and EVM
 addresses with their checksum, shortened as 6…6 after any 0x
 ("0x0d7f01…DE6ea5", "rz2gFT…3VGXyt"), and as 4…4 in Activity's rows; whom
 a transfer pays in full on its review and receipt; the most a fee can be
-rounded up. Amounts go by `@dusk-network/app-core/amounts`, as most wallets
+rounded up. Amounts go by `@dusk-network/primitives`, as most wallets
 write them: a row in Activity and the form's balance line up to 4 decimals,
 EURd and USDd to the cent, rounded down, with every digit on hover; Max, the
 review and the receipt to the Lux, gas paid as a row writes it.

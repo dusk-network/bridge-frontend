@@ -1,9 +1,9 @@
 // Gas for the bridge's Dusk contract calls: each operation's limit, as every
 // Dusk app sets it, at the price Dusk Wallet starts from (`defaultGasPrice`;
-// both from @dusk-network/app-core/gas). Only the gas
+// both from @dusk-network/primitives). Only the gas
 // a transaction uses is charged, but a failed one is charged its whole limit,
 // so each operation gets its own limit. A proof's or a claim's comes with its
-// call (@dusk-network/app-core/duskevm-withdrawals).
+// call (@dusk-network/protocols/duskevm-withdrawals).
 
 /** Why a proof or claim that needs more gas than the bound isn't sent. */
 export const WITHDRAWAL_GAS_REFUSAL =

@@ -3,7 +3,8 @@ import test from "node:test";
 
 import { createClaimWatch } from "./claim-watch.js";
 import { duskRecipientHash } from "./hyperlane.js";
-import { NOTHING_TO_CLAIM } from "./hyperlane-requests.js";
+import { hyperlaneChain } from "./test-helpers/hyperlane.js";
+import { NOTHING_TO_CLAIM, ROUTE_NOT_AS_BOOKED } from "./hyperlane-requests.js";
 import { claimKey, evmReviewParts, heldFor, recheckClaim } from "./hyperlane-review.js";
 import { amountsIn, byLabel, exactly, textOf } from "./pages.fixtures.js";
 import { ACCOUNT as OTHER, LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM } from "./test-helpers/kit.js";
@@ -43,11 +44,7 @@ test("the first transfer's claim is said for the account the review pays, as rea
 });
 
 test("a reviewed claim is built again as it's sent: unchanged it goes, another amount is reviewed again, nothing held isn't sent", async () => {
-  const chain = (pending) => ({
-    node: { accountBalance: async () => 10n ** 12n, gasPrice: async () => 1n },
-    reads: { escrow: async () => [{ pending, registered: true, token: T.EURd }], paused: async () => false },
-  });
-  const deps = (pending) => ({ account: ACCOUNT, cfg, ...chain(pending), signer: ACCOUNT, token: T.EURd });
+  const deps = (pending) => ({ account: ACCOUNT, cfg, ...hyperlaneChain(cfg, { pending }), signer: ACCOUNT, token: T.EURd });
   const reviewed = { fnName: "claim_pending", gas: { limit: "3000000", price: "2" }, pending: 10_000_000n };
   assert.deepEqual(await recheckClaim(reviewed, deps(10_000_000n)).then(({ changed, request }) => [changed, request.gas.price]), [false, "2"]);
   const more = await recheckClaim(reviewed, deps(25_000_000n));
@@ -136,21 +133,7 @@ test("while a claim of an account's escrow on a route waits for its transaction,
 
 test("a reviewed approval is checked again as it's sent: the route as booked, its room and the token, or it isn't sent", async () => {
   const { recheckApproval } = await import("./hyperlane-review.js");
-  const { ROUTE_NOT_AS_BOOKED } = await import("./hyperlane-reads.js");
-  const world = (route = null) => ({
-    node: { accountBalance: async () => 10n ** 12n, gasPrice: async () => 1n },
-    reads: {
-      allowance: async () => 0n,
-      checkMailbox: async () => {},
-      checkRoute: async () => {
-        if (route) throw new Error(route);
-      },
-      dispatchFee: async () => 16_876_000_000n,
-      paused: async () => false,
-      tokenBalance: async () => 10n ** 9n,
-    },
-  });
-  const deps = (route) => ({ amount: 1_000_000n, cfg, ...world(route), recipient: EVM, sender: ACCOUNT, token: T.EURd });
+  const deps = (route) => ({ amount: 1_000_000n, cfg, ...hyperlaneChain(cfg, { route }), recipient: EVM, sender: ACCOUNT, token: T.EURd });
   const reviewed = (await recheckApproval(null, deps())).request;
   assert.deepEqual(await recheckApproval(reviewed, deps()).then(({ changed }) => changed), false);
   await assert.rejects(recheckApproval(reviewed, deps(ROUTE_NOT_AS_BOOKED)), { message: ROUTE_NOT_AS_BOOKED });
@@ -171,11 +154,7 @@ test("a claim sent before a reload is still followed after it, as is one a trans
 
 test("a reviewed approval whose bridge fee moved isn't sent: it's shown again, at the new fee", async () => {
   const { recheckApproval } = await import("./hyperlane-review.js");
-  const world = (fee) => ({
-    node: { accountBalance: async () => 10n ** 12n, gasPrice: async () => 1n },
-    reads: { checkMailbox: async () => {}, checkRoute: async () => {}, dispatchFee: async () => fee, paused: async () => false, tokenBalance: async () => 10n ** 9n },
-  });
-  const deps = (fee) => ({ amount: 1_000_000n, cfg, ...world(fee), recipient: EVM, sender: ACCOUNT, token: T.EURd });
+  const deps = (fee) => ({ amount: 1_000_000n, cfg, ...hyperlaneChain(cfg, { fee }), recipient: EVM, sender: ACCOUNT, token: T.EURd });
   const reviewed = (await recheckApproval(null, deps(16_876_000_000n))).request;
   assert.equal((await recheckApproval(reviewed, deps(16_876_000_000n))).changed, false);
   const moved = await recheckApproval(reviewed, deps(17_000_000_000n));

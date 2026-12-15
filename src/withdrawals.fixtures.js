@@ -3,7 +3,10 @@
 // bridge route to an account, and testnet's tip on 28 Oct 2026. Not a test
 // itself; only the tests import it.
 
-import { parseWithdrawalReceipt } from "@dusk-network/app-core/duskevm-withdrawals";
+import { readFile } from "node:fs/promises";
+
+import { createDriverLoader } from "@dusk-network/contracts/driver";
+import { parseWithdrawalReceipt } from "@dusk-network/protocols/duskevm-withdrawals";
 import { networks } from "@dusk-network/networks";
 
 // Its MessagePassed event, as DuskEVM's receipt gives it: relayMessage(...)
@@ -47,7 +50,7 @@ export const contractCreditLog = {
 };
 
 // Testnet's contracts count Dusk block height × 10: the tip, as read on 28 Oct 2026.
-export const TIP = Object.freeze({ height: 4_704_959n, timestamp: 1_793_156_989n });
+export const TIP = Object.freeze({ height: 4_704_959, timestamp: 1_793_156_989 });
 
 /** A number as 32 big-endian bytes, as the contracts' u256 arguments are written. */
 export function u256(value) {
@@ -76,3 +79,8 @@ export function withdrawalInput(log) {
     value: u256(withdrawal.value),
   };
 }
+
+// An independent reference for the bytes the page asks the wallet to sign.
+export const fetchPortal = async (url) => new Response(await readFile(new URL(`../public${url}`, import.meta.url)));
+const { file, sha256 } = networks.testnet.duskEvm.drivers.optimismPortal;
+export const portalDriver = () => createDriverLoader({ fetch: fetchPortal })(`/drivers/${file}`, sha256);

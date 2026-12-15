@@ -14,7 +14,7 @@ const OUT_ID = "0xed2cb1330bb4746d16af2e23b0d68272a74c890459bd4702352de0b294d121
 const OUT_TX = {
   blockHeight: 4_888_567n,
   blockTimestamp: 1_794_993_221n,
-  callData: { contractId: T.EURd.dusk.route, data: "0000000000000000000000008a51d0619286d937699d85c1a2c88d67a5a1b75da736aa00000000002be5aa0500000000", fnName: "transfer_remote" },
+  callData: { contractId: T.EURd.route, data: "0000000000000000000000008a51d0619286d937699d85c1a2c88d67a5a1b75da736aa00000000002be5aa0500000000", fnName: "transfer_remote" },
   error: null,
   gasSpent: 2_216_155,
   json: { deposit: 16_876_000_000, fee: { gas_price: "1" }, sender: ACCOUNT },
@@ -37,7 +37,7 @@ function world(state) {
     processedOnEvm: async (id, from) => (asked.push(`processedOnEvm:${from}`), state.processed ?? null),
   };
   const node = {
-    latestBlock: async () => state.tip ?? { height: 4_888_200n, timestamp: 1_794_989_544n },
+    latestBlock: async () => state.tip ?? { height: 4_888_200, timestamp: 1_794_989_544 },
     transaction: async (hash) => (asked.push(`tx:${hash.slice(0, 4)}`), state.txs?.[hash] ?? null),
   };
   return { asked, tracking: createTracking({ config: cfg, hyperlane: reads, node, now: () => NOW }) };
@@ -84,17 +84,17 @@ test("a Dusk transaction that isn't a transfer on the route, or failed, moved no
   const failed = await refresh({ txs: { [OUT_HASH]: { ...OUT_TX, error: "Panic" } } }, entry, "dusk-to-sepolia-eurd");
   assert.deepEqual([failed.status, failed.note, failed.sourceFailed], ["failed", "The transfer failed on Dusk.", true]);
   // DUSK's route takes its amount with the fee: the bridge fee is what's above it.
-  const native = { ...OUT_TX, callData: { ...OUT_TX.callData, contractId: T.DUSK.dusk.route }, json: { ...OUT_TX.json, deposit: 16_876_000_000 + 95_085_867 } };
+  const native = { ...OUT_TX, callData: { ...OUT_TX.callData, contractId: T.DUSK.route }, json: { ...OUT_TX.json, deposit: 16_876_000_000 + 95_085_867 } };
   assert.equal((await refresh({ txs: { [OUT_HASH]: native } }, entry, "dusk-to-sepolia")).bridgeFeeLux, "16876000000");
   // Missing tx.json.deposit leaves bridgeFeeLux unset instead of failing open as "0".
-  const noDeposit = { ...OUT_TX, callData: { ...OUT_TX.callData, contractId: T.DUSK.dusk.route }, json: { sender: OUT_TX.json.sender } };
+  const noDeposit = { ...OUT_TX, callData: { ...OUT_TX.callData, contractId: T.DUSK.route }, json: { sender: OUT_TX.json.sender } };
   assert.equal((await refresh({ txs: { [OUT_HASH]: noDeposit } }, entry, "dusk-to-sepolia")).bridgeFeeLux, undefined);
 });
 
 test("a transfer to Dusk waits for Sepolia, is delivered by its message, and arrives or is held for the account's claim", async () => {
   const hash = duskRecipientHash(ACCOUNT);
   const sent = { amount: 540_488_790n, destination: 1146442572, recipient: hash };
-  const receipt = { at: 1_794_988_944_000, blockNumber: 12_160_156n, failed: false, feeWei: 264_964_239_360n, from: EVM, messageId: IN_ID, sent, to: T.DUSK.evm.token.toLowerCase() };
+  const receipt = { at: 1_794_988_944_000, blockNumber: 12_160_156n, failed: false, feeWei: 264_964_239_360n, from: EVM, messageId: IN_ID, sent, to: T.DUSK.evmToken.toLowerCase() };
   const entry = { destination: ACCOUNT, hash: IN_HASH, routeId: "sepolia-to-dusk" };
   // No receipt yet, as a load-balanced RPC can say: it waits, never fails.
   assert.deepEqual(await refresh({}, entry, "sepolia-to-dusk"), { note: "Waiting for Sepolia.", status: "pending" });
@@ -136,7 +136,7 @@ test("a transfer to Dusk waits for Sepolia, is delivered by its message, and arr
 });
 
 test("a Sepolia transaction that failed, or isn't a transfer to Dusk on the route, moved nothing", async () => {
-  const receipt = { at: 1, blockNumber: 1n, failed: false, feeWei: 1n, from: EVM, messageId: IN_ID, sent: { amount: 1n, destination: 1146442572, recipient: duskRecipientHash(ACCOUNT) }, to: T.EURd.evm.token.toLowerCase() };
+  const receipt = { at: 1, blockNumber: 1n, failed: false, feeWei: 1n, from: EVM, messageId: IN_ID, sent: { amount: 1n, destination: 1146442572, recipient: duskRecipientHash(ACCOUNT) }, to: T.EURd.evmToken.toLowerCase() };
   const entry = { hash: IN_HASH, routeId: "sepolia-to-dusk" };
   assert.deepEqual(
     [
@@ -190,7 +190,7 @@ test("a transfer to Dusk is linked to the transaction that delivered it, by the 
   const state = {
     deliveredBy: (id, from, to) => (id === IN_ID && from <= 4_888_146n && 4_888_146n <= to ? { hash: delivery, height: 4_888_146n } : null),
     deliveredOnDusk: () => true,
-    evmTransfer: { at: 1_794_988_944_000, blockNumber: 12_160_156n, failed: false, feeWei: 1n, from: EVM, messageId: IN_ID, sent, to: T.DUSK.evm.token.toLowerCase() },
+    evmTransfer: { at: 1_794_988_944_000, blockNumber: 12_160_156n, failed: false, feeWei: 1n, from: EVM, messageId: IN_ID, sent, to: T.DUSK.evmToken.toLowerCase() },
     txs: { [delivery]: { blockTimestamp: 1_794_989_004n, error: null } },
   };
   const { asked, tracking } = world(state);
@@ -199,14 +199,14 @@ test("a transfer to Dusk is linked to the transaction that delivered it, by the 
   // Not seen on its way lately: about a minute after it was sent, 54 blocks before the tip, the blocks around then.
   assert.ok(asked.includes("processedOnDusk:4888136-4888176"), asked.join());
   // Seen on its way at the last check, 15 seconds ago: it arrived since, in the blocks up to the tip.
-  const watched = world({ ...state, tip: { height: 4_888_150n, timestamp: 1_794_989_044n } });
+  const watched = world({ ...state, tip: { height: 4_888_150, timestamp: 1_794_989_044 } });
   const seen = await watched.tracking.refresh({ ...way, delivered: false, lastCheckedAt: NOW - 15_000 }, byId["sepolia-to-dusk"]);
   assert.equal(seen.deliveryHash, delivery);
   assert.ok(watched.asked.includes("processedOnDusk:4888110-4888150"), watched.asked.join());
   // Not found: the same blocks read again on the next checks, three times at most, then left.
   const missing = await refresh({ ...state, deliveredBy: () => null, held: () => 1n }, { ...way, delivered: true }, "sepolia-to-dusk");
   assert.deepEqual([missing.deliveryScans, missing.deliveryNear, missing.deliveryHash], [1, "4888176", undefined]);
-  const again = world({ ...state, held: () => 1n, tip: { height: 4_888_400n, timestamp: 1_794_991_544n } });
+  const again = world({ ...state, held: () => 1n, tip: { height: 4_888_400, timestamp: 1_794_991_544 } });
   assert.equal((await again.tracking.refresh({ ...way, ...missing, delivered: true }, byId["sepolia-to-dusk"])).deliveryHash, delivery);
   assert.ok(again.asked.includes("processedOnDusk:4888136-4888176"), again.asked.join());
   const given = world({ ...state, deliveredBy: () => null, held: () => 1n });

@@ -73,7 +73,7 @@ export function configFor(settings) {
  * The origins a page with this config reads from, each once: its Dusk node
  * (queries, the archive and Multicall for Dusk), each EVM chain it has an RPC
  * for (src/services.js), DuskEVM's RPC and the adapter's where DuskEVM's
- * routes run, the data drivers' where one isn't this site's own, and the site
+ * routes run, the Portal driver's if hosted elsewhere, and the site
  * that serves the Dusk Domains release its chain runs (src/dusk-names.js).
  */
 export function readsFrom(cfg) {
@@ -83,9 +83,7 @@ export function readsFrom(cfg) {
       ...Object.values(cfg.evmNetworks)
         .filter((network) => network.configured)
         .flatMap((network) => originsOf(network.rpcUrl)),
-      ...(cfg.duskEvm.enabled ? [cfg.duskEvm.rpcUrl, cfg.duskEvm.l1BridgeRpcUrl].flatMap(originsOf) : []),
-      // Hyperlane's too, where its routes run.
-      ...[cfg.duskEvm.optimismPortalDriver?.url, cfg.duskEvm.disputeGameFactoryDriver?.url, cfg.hyperlane?.driver?.url].flatMap(originsOf),
+      ...(cfg.duskEvm.enabled ? [cfg.duskEvm.rpcUrl, cfg.duskEvm.l1BridgeRpcUrl, cfg.duskEvm.optimismPortalDriver.url].flatMap(originsOf) : []),
       ...originsOf(releaseFor(cfg.dusk.chainId)?.artifactBaseUrl),
     ]),
   ];

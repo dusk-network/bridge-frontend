@@ -1,13 +1,11 @@
-import { bridgeStatus } from "@dusk-network/app-core/bridge";
-import { createArchive } from "@dusk-network/app-core/history";
-import { evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { bridgeStatus } from "@dusk-network/protocols/bridge";
+import { createArchive } from "@dusk-network/protocols/history";
+import { evmAddressOf } from "@dusk-network/protocols/duskevm";
 import { createMulticallFetch } from "@hdauven/dusk-multicall";
 import { createPublicClient, http } from "viem";
 
-import { deployedNetwork } from "./bridge-routes.js";
 import { config } from "./config.js";
 import { createChainTimes, readDepositLag } from "./chain-times.js";
-import { createDriverLoader } from "./data-driver.js";
 import { createDiscovery } from "./discovery.js";
 import { createDuskNames } from "./dusk-names.js";
 import { createDuskNode } from "./dusk-node.js";
@@ -89,7 +87,6 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
   const node = createDuskNode({ fetch: reads, url: cfg.dusk.nodeUrl });
   // The same node's archive, for account histories.
   const archive = createArchive({ url: cfg.dusk.nodeUrl });
-  const loadDriver = createDriverLoader(fetchDriver ? { fetch: fetchDriver } : {});
   const urls = {
     "dusk-evm": cfg.duskEvm.rpcUrl,
     // The adapter's L1 view, asked only which DuskEVM deposit a Dusk
@@ -104,13 +101,12 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
   const rpc = createRpc(urls);
   const rpcBatch = createRpcBatch(urls);
 
-  // DuskEVM withdrawals, with the drivers the network's file pins.
-  const driver = ({ sha256, url }) => () => loadDriver(url, sha256);
+  // Only proving needs WASM. Reads and claims use the protocol codecs.
   const withdrawals = cfg.duskEvm.enabled
     ? createPageWithdrawals(cfg, {
         connected: connectedProofSubmitter,
-        drivers: { disputeGameFactory: driver(cfg.duskEvm.disputeGameFactoryDriver), optimismPortal: driver(cfg.duskEvm.optimismPortalDriver) },
         fetch: reads,
+        fetchDriver,
         maxBatch: MAX_BATCH,
         node,
         rpc,
@@ -131,7 +127,7 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
 
   // Hyperlane's routes, where the network has them: Dusk through this node,
   // their EVM chain through the EVM wallet while it's on that chain.
-  const hyperlane = cfg.hyperlane?.enabled ? createHyperlaneReads({ cfg, loadDriver, node, rpc, wallet: () => getEvmState() }) : null;
+  const hyperlane = cfg.hyperlane?.enabled ? createHyperlaneReads({ cfg, node, rpc, wallet: getEvmState }) : null;
 
   const clients = new Map();
   const tracking = createTracking({
@@ -162,7 +158,6 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
       })
     : null;
 
-  const statusNetwork = deployedNetwork(cfg);
   return Object.freeze({
     discovery,
     evmReads,
@@ -183,7 +178,7 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
         : bridgeStatus({
             archive,
             cache: kept,
-            network: statusNetwork,
+            network: cfg.network,
             nodeUrl: cfg.dusk.nodeUrl,
             route: route.id,
             rpcUrl: urls[route.to.kind === "evm" ? route.to.id : route.from.id],

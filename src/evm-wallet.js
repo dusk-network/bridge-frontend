@@ -1,4 +1,4 @@
-import { formatEvmAddress } from "@dusk-network/app-core/format";
+import { formatEvmAddress } from "@dusk-network/primitives";
 import {
   createPublicClient,
   createWalletClient,

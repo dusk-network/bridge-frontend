@@ -28,7 +28,7 @@ const { config } = await import("./config.js");
 const { networks } = await import("@dusk-network/networks");
 const { sendDuskContractCall, sendDuskTransfer, useDuskWallet } = await import("./dusk-wallet.js");
 const { serviceTransferRequest } = await import("./service-transfer.js");
-const { decodeBridgeCall } = await import("@dusk-network/app-core/duskevm");
+const { decodeBridgeCall } = await import("@dusk-network/protocols/duskevm");
 const { depositRequest } = await import("./dusk-deposit.js");
 const { NO_FEE, submitDuskEvmWithdrawal } = await import("./duskevm-withdrawal.js");
 // What a withdrawal's review asks the wallet for: DuskEVM testnet's limit and price caps for one.
@@ -36,33 +36,12 @@ const WITHDRAW_FEES = { gas: 166_127n, maxFeePerGas: 20_001_000_000n, maxPriorit
 const { connectEvmWallet, getEvmState, heldAccount, initializeEvmWallet } = await import("./evm-wallet.js");
 const { APPROVAL_CANCELLED, NOT_REVOKED, REVOKE_CANCELLED, approveMigration, minedAs, revokeMigration, submitMigration } = await import("./legacy-migration.js");
 const { sendToDusk } = await import("./hyperlane-evm.js");
-const { HYPERLANE_EVM_ABI, duskRecipientHash } = await import("./hyperlane.js");
-const { ROUTE_NOT_AS_BOOKED } = await import("./hyperlane-reads.js");
-const { decodeFunctionData, pad, toFunctionSelector, toHex: hexOf } = await import("viem");
+const { HYPERLANE_EVM_ABI, duskRecipientHash } = await import("@dusk-network/protocols/hyperlane");
+const { ROUTE_NOT_AS_BOOKED } = await import("./hyperlane-requests.js");
+const { decodeFunctionData } = await import("viem");
+const { hyperlaneChain } = await import("./test-helpers/hyperlane.js");
 
-/**
- * Reads of Sepolia as the page makes them, stood in for: a token's delivery
- * fee for `quoteGasPayment`, and a call that goes through for anything else.
- */
-const sepoliaReads = (fee) => async (method, params) => {
-  if (method !== "eth_call") return null;
-  return params[0].data.startsWith(toFunctionSelector("quoteGasPayment(uint32)")) ? pad(hexOf(fee)) : pad("0x01");
-};
-
-/**
- * The page's Hyperlane reads, stood in for: the routers as booked (or a
- * `route` refusal), the token's pause on Dusk, the whole charge the token
- * quotes (its ETH the delivery fee unless `charge` says otherwise), and
- * Sepolia read as `sepoliaReads` does.
- */
-const sepoliaSide = (fee, { charge = null, paused = false, route = null } = {}) => ({
-  checkRoute: async () => {
-    if (route) throw new Error(route);
-  },
-  evm: sepoliaReads(fee),
-  paused: async () => paused,
-  transferCharge: async (_token, { amount }) => charge ?? { native: fee, token: amount },
-});
+const sepoliaSide = (native, options) => hyperlaneChain(config, { native, ...options }).reads;
 
 // What the review prepares and then sends, as the account it was reviewed for.
 const submitServiceTransfer = async ({ account, ...options }) => sendDuskTransfer(await serviceTransferRequest(options), { account });
@@ -354,7 +333,7 @@ test("a transfer back to Dusk is the token's transferRemote to the account's has
   const hash = await sendToDusk(config, { account: REVIEWED, amount: 10_000_000n, reads: sepoliaSide(132_000_000_001n), recipient: DUSK, reviewedFee: 132_000_000_001n, token: eurd });
   assert.equal(hash, `0x${"ab".repeat(32)}`);
   const [{ tx }] = wallet.sent;
-  assert.deepEqual([tx.to.toLowerCase(), BigInt(tx.value)], [eurd.evm.token.toLowerCase(), 132_000_000_001n]);
+  assert.deepEqual([tx.to.toLowerCase(), BigInt(tx.value)], [eurd.evmToken.toLowerCase(), 132_000_000_001n]);
   assert.deepEqual(decodeFunctionData({ abi: HYPERLANE_EVM_ABI, data: tx.data }), { args: [1146442572, duskRecipientHash(DUSK), 10_000_000n], functionName: "transferRemote" });
   // A fee that moved since the review sends nothing; nor does a recipient that isn't a Dusk account.
   const moved = await useEvmWallet();
@@ -382,17 +361,9 @@ test("a transfer back to Dusk checks both routers, the token's pause on Dusk and
   // Dusk's EURd paused: the route couldn't pay it out, so nothing is burned.
   await assert.rejects(send(sepoliaSide(132_000_000_001n, { paused: true })), { message: "EURd is paused on Dusk, so it couldn't be paid out there. Nothing was sent." });
   // The token's own quote of the whole charge: its ETH must be what the review showed.
-  await assert.rejects(send(sepoliaSide(132_000_000_001n, { charge: { native: 150_000_000_000n, token: 10_000_000n } })), { code: "FEE_CHANGED", fee: 150_000_000_000n });
+  await assert.rejects(send(sepoliaSide(150_000_000_000n)), { code: "FEE_CHANGED", fee: 150_000_000_000n });
   const fee = "The bridge would also take 0.005 EURd as a fee, which this page can't show yet, so nothing was sent.";
-  await assert.rejects(
-    send({
-      ...sepoliaSide(132_000_000_001n),
-      transferCharge: async () => {
-        throw new Error(fee);
-      },
-    }),
-    { message: fee },
-  );
+  await assert.rejects(send(sepoliaSide(132_000_000_001n, { tokenFee: 5_000n })), { message: fee });
   assert.deepEqual(wallet.sent, []);
   delete globalThis.ethereum;
 });
@@ -409,8 +380,13 @@ test("a transfer back to Dusk is simulated as the page read the chain, through t
     return Response.json(Array.isArray(calls) ? calls.map(answer) : answer(calls));
   };
   try {
-    await sendToDusk(config, { account: REVIEWED, amount: 1n, reads: sepoliaSide(132_000_000_001n), recipient: DUSK, token: eurd });
+    const { reads, calls } = hyperlaneChain(config, { native: 132_000_000_001n });
+    await sendToDusk(config, { account: REVIEWED, amount: 1n, reads, recipient: DUSK, token: eurd });
     assert.equal(wallet.sent.length, 1);
+    const [{ tx }] = wallet.sent;
+    const simulated = calls.filter(({ fn }) => fn === "transferRemote");
+    assert.equal(simulated.length, 1);
+    assert.deepEqual([simulated[0].data, simulated[0].to.toLowerCase(), simulated[0].value], [tx.data, tx.to.toLowerCase(), tx.value]);
   } finally {
     globalThis.fetch = fetch;
     delete globalThis.ethereum;

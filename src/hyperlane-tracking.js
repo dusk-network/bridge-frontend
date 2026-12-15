@@ -8,7 +8,9 @@
 // first transfer to an account in escrow until it's claimed: the transfer
 // waits for that, and for a claim sent from here, to its transaction.
 
-import { duskRecipientHash, readTransferRemoteArgs } from "./hyperlane.js";
+import { DELIVERY_HEIGHTS, isNative, readTransferRemote } from "@dusk-network/protocols/hyperlane";
+
+import { duskRecipientHash } from "./hyperlane.js";
 import { networkName } from "./names.js";
 
 /** Sepolia makes a block every 12 seconds. */
@@ -18,7 +20,7 @@ const EVM_LOOKBACK = 50_000n;
 /** Dusk makes a block about every 10 seconds. */
 const DUSK_BLOCK_SECONDS = 10;
 /** How many blocks before the one it's looked for up to a delivery's transaction is looked for in, in one query. */
-const DELIVERY_BLOCKS = 40n;
+const DELIVERY_BLOCKS = BigInt(DELIVERY_HEIGHTS - 1);
 /** How often those blocks are read for it, as the node's events can trail its state, before it's left without. */
 const DELIVERY_SCANS = 3;
 /** How often the EVM chain's delivery log is looked for, as a public RPC can trail the chain, before it's left without: a light read. */
@@ -81,11 +83,11 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
     if (!tx) return pending(`Waiting for ${name("dusk")}.`);
     const sourceAt = tx.blockTimestamp ? Number(tx.blockTimestamp) * 1_000 : null;
     const call = tx.callData;
-    const args = call?.fnName === "transfer_remote" && bare(call.contractId) === token.dusk.route ? readTransferRemoteArgs(call.data ?? "") : null;
+    const args = call?.fnName === "transfer_remote" && bare(call.contractId) === token.route ? readTransferRemote(call.data ?? "") : null;
     if (!args || args.destination !== cfg.hyperlane.evm.domain) return failed(NOT_A_TRANSFER, { sourceAt });
     const hasDeposit = tx.json?.deposit !== undefined && tx.json?.deposit !== null;
     const deposit = hasDeposit ? BigInt(tx.json.deposit) : null;
-    const fee = deposit === null ? null : token.native ? deposit - args.amount : deposit;
+    const fee = deposit === null ? null : isNative(token) ? deposit - args.amount : deposit;
     const patch = {
       amountLux: args.amount.toString(),
       ...(fee !== null ? { bridgeFeeLux: (fee > 0n ? fee : 0n).toString() } : {}),
@@ -131,7 +133,7 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
       if (!read) return pending(`Waiting for ${from}.`);
       patch = { feeWei: read.feeWei === null ? undefined : read.feeWei.toString(), sender: read.from ?? undefined, sourceAt: read.at };
       if (read.failed) return failed(`The transfer failed on ${from}.`, { ...patch, sourceFailed: true });
-      if (read.to !== token.evm.token.toLowerCase() || !read.sent || read.sent.destination !== cfg.hyperlane.dusk.domain || !read.messageId)
+      if (read.to !== token.evmToken.toLowerCase() || !read.sent || read.sent.destination !== cfg.hyperlane.dusk.domain || !read.messageId)
         return failed(NOT_A_TRANSFER, patch);
       Object.assign(patch, { amountLux: read.sent.amount.toString(), messageId: read.messageId, recipientHash: read.sent.recipient });
       if (entry.bridgeFeeWei === undefined) {
@@ -146,7 +148,7 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
     if (!entry.delivered && !(await reads.deliveredOnDusk(messageId))) return pending(`On its way to ${name("dusk")}.`, { ...patch, onTheWay: true });
     const sourceAt = patch.sourceAt ?? entry.sourceAt;
     // When it arrived: its delivering transaction's block, else as this page saw it go by.
-    const found = await deliveryOf(entry, messageId, sourceAt);
+    const found = await deliveryOf(entry, messageId, sourceAt, token);
     const delivered = { ...patch, ...found, delivered: true, deliveredAt: found.deliveredAt ?? entry.deliveredAt ?? (entry.onTheWay ? now() : null) };
     let settled = await settleClaim(entry);
     // A claim not found in ten minutes is let go before anything else, held
@@ -180,12 +182,12 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
    * its state, then left. A read that fails counts as a try: the transfer
    * arrived all the same.
    */
-  async function deliveryOf(entry, messageId, sourceAt) {
+  async function deliveryOf(entry, messageId, sourceAt, token) {
     const tries = entry.deliveryScans ?? 0;
     if (entry.deliveryHash || tries >= DELIVERY_SCANS) return {};
     let near = entry.deliveryNear ? BigInt(entry.deliveryNear) : null;
     try {
-      near ??= await nearDelivery(entry, sourceAt);
+      near ??= await nearDelivery(entry, sourceAt, token);
       const at = await reads.processedOnDusk(messageId, { from: near > DELIVERY_BLOCKS ? near - DELIVERY_BLOCKS : 0n, to: near });
       if (at) {
         const tx = await node.transaction(at.hash).catch(() => null);
@@ -203,14 +205,15 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
    * 30 blocks past where it should be, the route's usual time after it was
    * sent.
    */
-  async function nearDelivery(entry, sourceAt) {
+  async function nearDelivery(entry, sourceAt, token) {
     const tip = await node.latestBlock();
+    const height = BigInt(tip.height);
     const since = entry.lastCheckedAt ? now() - entry.lastCheckedAt : Infinity;
-    if (entry.onTheWay && !entry.delivered && since <= Number(DELIVERY_BLOCKS) * DUSK_BLOCK_SECONDS * 1_000) return tip.height;
-    const expected = (sourceAt ?? now()) / 1_000 + (cfg.hyperlane.seconds?.in ?? 60);
+    if (entry.onTheWay && !entry.delivered && since <= Number(DELIVERY_BLOCKS) * DUSK_BLOCK_SECONDS * 1_000) return height;
+    const expected = (sourceAt ?? now()) / 1_000 + (token.routes.in.typicalSeconds ?? 60);
     const behind = BigInt(Math.max(0, Math.ceil((Number(tip.timestamp) - expected) / DUSK_BLOCK_SECONDS)));
-    const middle = tip.height > behind ? tip.height - behind : 0n;
-    return middle + 30n < tip.height ? middle + 30n : tip.height;
+    const middle = height > behind ? height - behind : 0n;
+    return middle + 30n < height ? middle + 30n : height;
   }
 
   /**
@@ -246,7 +249,7 @@ export function createHyperlaneTracking({ cfg, feeOf, node, now = Date.now, read
    */
   async function linkOf(entry, route) {
     if (route.from.id !== "dusk") {
-      const found = await deliveryOf(entry, entry.messageId, entry.sourceAt);
+      const found = await deliveryOf(entry, entry.messageId, entry.sourceAt, route.hyperlane);
       // Arrived straight away: it arrived when it was delivered.
       return found.deliveredAt && entry.escrow !== "claimed" && entry.escrow !== "held" ? { ...found, destinationAt: found.deliveredAt } : found;
     }

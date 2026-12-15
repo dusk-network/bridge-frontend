@@ -1,8 +1,9 @@
 import { routes as networkRoutes } from "@dusk-network/networks";
 
 import { config } from "./config.js";
-import { DUSK_TOKEN } from "./hyperlane.js";
 import { networkName } from "./names.js";
+
+const DUSK_TOKEN = Object.freeze({ decimals: 9, name: "Dusk", symbol: "DUSK" });
 
 /** What the bridge calls each kind of route in the networks' files. */
 const MODES = Object.freeze({
@@ -22,20 +23,6 @@ const MODES = Object.freeze({
  * marked `paused`: it's shown as not running, and the transfers on it are
  * still followed.
  */
-/**
- * The network as this deployment runs it: routes it pauses or starts, by
- * `pausedRoutes`, in place of what the network's file says.
- */
-export function deployedNetwork(cfg) {
-  const paused = new Set(cfg.pausedRoutes ?? []);
-  const set = (list) => list?.map((route) => ({ ...route, running: !paused.has(route.id) }));
-  const { routes } = cfg.network;
-  return {
-    ...cfg.network,
-    routes: { ...routes, duskEvm: set(routes.duskEvm), migrations: set(routes.migrations), services: set(routes.services) },
-  };
-}
-
 export function buildRoutes(cfg) {
   const paused = new Set(cfg.pausedRoutes ?? []);
   const all = networkRoutes(cfg.network);
@@ -87,8 +74,8 @@ function hyperlaneRoutes(cfg, { paused, side }) {
       tokenKey: `hyperlane-${token.symbol.toLowerCase()}`,
     });
   return hyperlane.tokens.flatMap((token) => [
-    route(token.routes.out, "dusk", hyperlane.network, token),
-    route(token.routes.in, hyperlane.network, "dusk", token),
+    route(token.routes.out.id, "dusk", hyperlane.network, token),
+    route(token.routes.in.id, hyperlane.network, "dusk", token),
   ]);
 }
 

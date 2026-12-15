@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { encodeDepositArgs } from "@dusk-network/app-core/duskevm";
-import { withdrawalGasLimit } from "@dusk-network/app-core/gas";
+import { driverJson } from "@dusk-network/contracts/driver";
+import { encodeDepositArgs } from "@dusk-network/protocols/duskevm";
+import { withdrawalGasLimit } from "@dusk-network/primitives";
 import { releaseFor } from "@duskdomains/sdk/releases";
 
 import { buildRoutes } from "./bridge-routes.js";
@@ -15,9 +15,8 @@ import { PUBLIC_LINE } from "./transfer-view.js";
 import { cardPage, cardRegions, contractsSheet, footer, header, receiptPage, reviewSheet, walletsSheet, wholeNumbers } from "./views.js";
 import { formatDateTime, formatMaxFee } from "./format.js";
 import { approveLines, duskCallLines, duskTransferLines, migrateLines, withdrawalAmount } from "./wallet-lines.js";
-import { driverJson, loadDataDriver } from "./data-driver.js";
 import { NO_PAYOUT, createTracking } from "./tracking.js";
-import { contractCreditLog, messagePassedLog, u256, withdrawalInput } from "./withdrawals.fixtures.js";
+import { contractCreditLog, messagePassedLog, portalDriver, u256, withdrawalInput } from "./withdrawals.fixtures.js";
 import { ACCOUNT, DUSK_TX, opened } from "./test-helpers/kit.js";
 import { profile } from "./test-helpers/profiles.js";
 
@@ -36,8 +35,8 @@ const T = routesOf(testnet);
 // Whom testnet's 1,008 DUSK withdrawal (the fixture) pays.
 const PAID = "213qXNRaEAXrgJTFxXsPMeFasiEtPVJwZ3x2wKgZog2kXtXE7ovGRFfn1spfKBU4AUitAS91nM5T7HSvwRiyYCHLRaTTnJQbZn1TKnDySEiKZxX8vyodtWorbMuybDV5JJ9Y";
 // A Portal call as the bridge sends it: its arguments, encoded by the Portal's own data driver.
-const portalDriver = await loadDataDriver(readFileSync(new URL("../public/drivers/optimism_portal_dd_opt.wasm", import.meta.url)));
-const portalCall = (fnName, args) => portalDriver.encodeInputFn(fnName, driverJson(args));
+const driver = await portalDriver();
+const portalCall = (fnName, args) => driver.encodeInputFn(fnName, driverJson(args));
 const OUTPUT_ROOT_PROOF = { latest_blockhash: Array(32).fill(1), message_passer_storage_root: Array(32).fill(2), state_root: Array(32).fill(3), version: Array(32).fill(0) };
 
 /** The card as the controller builds it: Dusk to DuskEVM, 25, both wallets connected. */
@@ -882,9 +881,9 @@ test("the Contracts sheet lists every address in full, under its own label, and 
     "0x4200000000000000000000000000000000000016",
     testnet.multicall.contractId,
     // Hyperlane's, from its deployment's record: each token's route, the tokens issued on Dusk, and both Mailboxes.
-    ...testnet.hyperlane.tokens.flatMap((token) => [token.dusk.route, token.evm.token, ...(token.dusk.token ? [token.dusk.token] : [])]),
+    ...testnet.hyperlane.tokens.flatMap((token) => [token.route, token.evmToken, ...(token.token ? [token.token] : [])]),
     testnet.hyperlane.dusk.mailbox,
-    testnet.hyperlane.dusk.igp,
+    testnet.hyperlane.dusk.interchainGasPaymaster,
     testnet.hyperlane.evm.mailbox,
   ])
     assert.ok(rows.some((row) => row.value === value), value);
@@ -897,7 +896,7 @@ test("the Contracts sheet lists every address in full, under its own label, and 
     assertShownInFull(shown[0], row.value, row.href ?? undefined);
     if (!row.href) assert.deepEqual(linksOf(shown[0].html), [], row.label);
   }
-  assert.equal(groups[3].rows.find((row) => row.value === testnet.hyperlane.tokens[0].evm.token).href, `https://sepolia.etherscan.io/address/${testnet.hyperlane.tokens[0].evm.token}`);
+  assert.equal(groups[3].rows.find((row) => row.value === testnet.hyperlane.tokens[0].evmToken).href, `https://sepolia.etherscan.io/address/${testnet.hyperlane.tokens[0].evmToken}`);
   assert.ok(html.includes(`https://explorer.testnet.dusk.network/accounts/?key=${testnet.service.account}`));
   assert.ok(!html.includes(TIMES));
 

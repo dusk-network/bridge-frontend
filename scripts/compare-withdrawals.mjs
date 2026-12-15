@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Compares, on Dusk testnet, what two checkouts of this site hand Dusk
 // Wallet to sign for DuskEVM withdrawals: this one and another (`MAIN`, a
-// checkout from before @dusk-network/app-core/duskevm-withdrawals, with its
+// checkout from before the shared withdrawal protocol, with its
 // dependencies installed). Read-only: Dusk Wallet is a stand-in that records
 // each request it gets and refuses it, so nothing is signed or sent. Not run
 // in CI: it reads testnet's node, DuskEVM's RPC, and both checkouts.
@@ -19,6 +19,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { decodeNumProofSubmitters, decodeProofSubmitters, encodeNumProofSubmitters, encodeProofSubmitters } from "@dusk-network/contracts/codecs";
 
 const HERE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const [MAIN] = process.argv.slice(2);
@@ -53,15 +55,20 @@ async function site(dir) {
   const route = buildRoutes(cfg).find((each) => each.mode === "duskevm-withdrawal");
   const asked = [];
   let account = USER2;
+  // Record the same call fields from both versions of Dusk Connect.
+  const record = async ({ contractId, deposit, fnArgs, fnName, gas }) => {
+    asked.push(JSON.stringify({ contractId, deposit, fnArgs, fnName, gas }));
+    throw Object.assign(new Error("Recorded, not signed."), { code: 4001 });
+  };
   wallet.useDuskWallet({
     connect: async () => {},
+    ensureChain: async () => {},
     refresh: async () => {},
-    sendContractCall: async (request) => {
-      asked.push(JSON.stringify(request));
-      throw Object.assign(new Error("Recorded, not signed."), { code: 4001 });
-    },
+    sendContractCall: record,
+    sendTransaction: record,
     get state() {
-      return { authorized: true, chainId: cfg.dusk.chainId, selectedProfile: { account } };
+      const session = { profile: { account }, status: "connected" };
+      return { authorized: true, chainId: cfg.dusk.chainId, selectedProfile: session.profile, session };
     },
     switchChain: async () => {},
   });
@@ -89,19 +96,13 @@ async function site(dir) {
 const main = await site(path.resolve(MAIN));
 const branch = await site(HERE);
 
-// The Portal's other provers of a withdrawal, read with this checkout's node and driver.
-const { createDuskNode } = await import(`${HERE}/src/dusk-node.js`);
-const { driverJson, loadDataDriver } = await import(`${HERE}/src/data-driver.js`);
-const portalDriver = await loadDataDriver(await readFile(`${HERE}/public${branch.cfg.duskEvm.optimismPortalDriver.url}`));
-const node = createDuskNode({ url: branch.cfg.dusk.nodeUrl });
-const portal = (fn, args) =>
-  node.contractCall(branch.cfg.duskEvm.optimismPortalContractId, fn, portalDriver.encodeInputFn(fn, driverJson(args))).then((out) => portalDriver.decodeOutputFn(fn, out));
-const bytesOf = (hex) => Array.from(Buffer.from(hex.replace(/^0x/u, ""), "hex"));
-const u256 = (n) => bytesOf(BigInt(n).toString(16).padStart(64, "0"));
-async function provers(withdrawalHash) {
-  const id = bytesOf(withdrawalHash);
-  const count = Number(BigInt(`0x${Buffer.from(await portal("numProofSubmitters", id)).toString("hex")}`));
-  return Promise.all(Array.from({ length: Math.min(count, 8) }, (_, i) => portal("proofSubmitters", [id, u256(i)]).then((who) => `0x${Buffer.from(who).toString("hex")}`)));
+// The Portal's other provers of a withdrawal, read through this checkout's node.
+async function provers(hash) {
+  const portal = (fn, args) => branch.services.node.readContract(branch.cfg.duskEvm.optimismPortalContractId, fn, args);
+  const count = decodeNumProofSubmitters(await portal("numProofSubmitters", encodeNumProofSubmitters(hash)));
+  return Promise.all(Array.from({ length: Number(count > 8n ? 8n : count) }, async (_, i) =>
+    decodeProofSubmitters(await portal("proofSubmitters", encodeProofSubmitters(hash, i))).toLowerCase(),
+  ));
 }
 
 // user2's withdrawals, as both sites find them from its DuskEVM addresses.
