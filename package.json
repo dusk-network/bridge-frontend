@@ -23,7 +23,7 @@
     "vite": "8.3.5"
   },
   "dependencies": {
-    "@dusk-network/connect": "0.1.0",
+    "@dusk-network/connect": "0.7.0",
     "@dusk-network/contracts": "0.1.0",
     "@dusk-network/dusk-node": "0.1.0",
     "@dusk-network/networks": "0.6.0",
