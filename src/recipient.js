@@ -1,9 +1,10 @@
 // What a typed recipient is: an EVM address, checked against the checksum
 // its capitals carry, a Dusk account, or a .dusk name and the account it
 // points to. Pure: a name's lookup comes in from outside. What a .dusk name
-// is, and what's wrong with one, are Dusk Domains' rules (@duskdomains/sdk).
+// is, and what's wrong with one, are Dusk Domains' rules (@dusk-network/protocols/domains).
 
-import { asDuskName, isDuskName, nameProblem, toDuskName } from "@duskdomains/sdk/names";
+import { isDuskName, nameProblem, normalizeDuskName } from "@dusk-network/protocols/domains";
+import { asDuskName } from "@duskdomains/sdk/names";
 import { getAddress, isAddress, zeroAddress } from "viem";
 
 import { normalizeDuskAddress } from "./validation.js";
@@ -77,7 +78,7 @@ export function checkDuskRecipient(input, lookups = {}) {
     const name = value.toLowerCase();
     return { error: NAME_PROBLEM[problem] ? `${name} isn't a valid .dusk name: ${NAME_PROBLEM[problem]}.` : `${name} isn't a valid .dusk name.`, name };
   }
-  const name = toDuskName(value);
+  const name = normalizeDuskName(value);
   const found = lookups[name];
   if (!found) return { name, pending: true };
   if (found.failed) return { error: `Couldn't look up ${name} just now. Try again, or paste the Dusk account.`, name };

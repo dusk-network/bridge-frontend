@@ -1,11 +1,12 @@
 // DuskEVM -> Dusk withdrawals as this page shows and sends them. Where each
 // one is, its proof and its claim come from
-// @dusk-network/app-core/duskevm-withdrawals, which reads the Portal and the
+// @dusk-network/protocols/duskevm-withdrawals, which reads the Portal and the
 // games through this page's Multicall for Dusk batcher and checks every call
 // it builds. This page adds its words, the account a check is for, and the
 // gas price and Dusk Wallet request a proof or claim goes with.
 
-import { WithdrawalError, createWithdrawals } from "@dusk-network/app-core/duskevm-withdrawals";
+import { createDriverLoader } from "@dusk-network/contracts/driver";
+import { WithdrawalError, createWithdrawals } from "@dusk-network/protocols/duskevm-withdrawals";
 
 import { WITHDRAWAL_GAS_REFUSAL, gasAtNodePrice } from "./gas.js";
 
@@ -80,17 +81,19 @@ export function inWords(error) {
 /**
  * The deployment's withdrawals: read on its Dusk node through `fetch` (the
  * page's Multicall for Dusk batcher, which holds `maxBatch` reads a query),
- * on its Portal, factory and registry (`cfg.network`), with the pinned data
- * drivers the page loads, and DuskEVM through `rpc`. A check is for the
+ * on its Portal, factory and registry (`cfg.network`), with the pinned Portal
+ * encoder for proofs, and DuskEVM through `rpc`. A check is for the
  * account given, else Dusk Wallet's (`connected`, its Portal address), else
  * the withdrawal's recipient's.
  */
-export function createPageWithdrawals(cfg, { connected = () => null, drivers, fetch, maxBatch, node, rpc }) {
+export function createPageWithdrawals(cfg, { connected = () => null, fetch, fetchDriver, maxBatch, node, rpc }) {
   // The receipt each check read, as DuskEVM gave it: what a withdrawal that
   // reverted paid is taken from the one that showed it (`receiptOf`).
   const receipts = new Map();
+  const portal = cfg.duskEvm.optimismPortalDriver;
+  const load = createDriverLoader({ fetch: fetchDriver });
   const withdrawals = createWithdrawals({
-    drivers,
+    drivers: { optimismPortal: () => load(portal.url, portal.sha256) },
     duskEvm: {
       request: async ({ method, params }) => {
         const result = await rpc("dusk-evm", method, params);

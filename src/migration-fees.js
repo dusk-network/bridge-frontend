@@ -1,5 +1,5 @@
 // What each migration paid on its own chain, with the approval it spent
-// (tracking.js's migrationEvm, app-core's migrationFacts), for the receipts
+// (tracking.js's migrationEvm, the bridge protocol's migrationFacts), for the receipts
 // that show it: read as a receipt shows it, and again as its transfer moves
 // on. Where the chain couldn't say, it's read again once 15 seconds have
 // passed, while a receipt that needs it shows, however that receipt was left

@@ -3,7 +3,8 @@
 // the explorer has a page, grouped by route; what each does, behind Details.
 // Nothing here is inferred.
 
-import { formatContractId } from "@dusk-network/app-core/format";
+import { isNative } from "@dusk-network/protocols/hyperlane";
+import { formatContractId } from "@dusk-network/primitives";
 
 import { buildRoutes } from "./bridge-routes.js";
 import { evmChains } from "./config.js";
@@ -108,11 +109,11 @@ export function contractGroups(cfg) {
     const chain = names[network];
     // Each kind of contract does the same for every token: said once, behind Details.
     const rows = tokens.flatMap((token) => [
-      contractRow(`${token.symbol} route`, token.dusk.route, `Takes what's sent to ${chain}, and pays out what comes back.`),
-      ...(token.native ? [] : [contractRow(`${token.symbol} on Dusk`, token.dusk.token, "The token, issued on Dusk.")]),
-      row(cfg, network, `${token.symbol} on ${chain}`, token.evm.token, "Mints what comes from Dusk, and burns what goes back."),
+      contractRow(`${token.symbol} route`, token.route, `Takes what's sent to ${chain}, and pays out what comes back.`),
+      ...(isNative(token) ? [] : [contractRow(`${token.symbol} on Dusk`, token.token, "The token, issued on Dusk.")]),
+      row(cfg, network, `${token.symbol} on ${chain}`, token.evmToken, "Mints what comes from Dusk, and burns what goes back."),
     ]);
-    rows.push(contractRow("Mailbox on Dusk", dusk.mailbox), contractRow("Gas paymaster", dusk.igp, "Takes the bridge fee for what's sent from Dusk."), row(cfg, network, `Mailbox on ${chain}`, evm.mailbox));
+    rows.push(contractRow("Mailbox on Dusk", dusk.mailbox), contractRow("Gas paymaster", dusk.interchainGasPaymaster, "Takes the bridge fee for what's sent from Dusk."), row(cfg, network, `Mailbox on ${chain}`, evm.mailbox));
     groups.push({
       id: "hyperlane",
       paused: routes.filter((route) => route.mode === "hyperlane").every((route) => route.paused),

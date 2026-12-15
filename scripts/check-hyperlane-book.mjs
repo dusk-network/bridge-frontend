@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Checks the Hyperlane address book against a deployment's record: every
-// value in src/hyperlane-<network>.json, but its `source`, must be the
-// record's at the same path, addresses compared without their case.
+// Check the compiled Hyperlane routes against the original deployment record.
 //
 //   node scripts/check-hyperlane-book.mjs <deployment.json> [testnet]
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+
+import { compileDeployment } from "@dusk-network/networks";
 
 const [recordPath, network = "testnet"] = process.argv.slice(2);
 if (!recordPath) {
@@ -16,7 +16,19 @@ if (!recordPath) {
 
 const raw = readFileSync(recordPath);
 const record = JSON.parse(raw.toString("utf8"));
-const { source, ...book } = JSON.parse(readFileSync(new URL(`../src/hyperlane-${network}.json`, import.meta.url), "utf8"));
+const deployment = compileDeployment(network);
+const { chain, dusk, evm, source, tokens } = deployment.hyperlane;
+const native = tokens.find((token) => !token.token);
+const book = {
+  evm_chain: deployment.routes.chains[chain].name.toLowerCase(),
+  evm_domain: evm.domain,
+  dusk_domain: dusk.domain,
+  evm: { mailbox: evm.mailbox, token: native.evmToken },
+  dusk: { igp: dusk.interchainGasPaymaster, mailbox: dusk.mailbox, warp_native: native.route },
+  token_routes: Object.fromEntries(tokens.filter((each) => each.token).map(({ decimals, evmToken, name, route, symbol, token }) =>
+    [symbol, { decimals, dusk: { route, token }, evm: { token: evmToken }, name, symbol }],
+  )),
+};
 
 const differences = [];
 function compare(expected, actual, path) {

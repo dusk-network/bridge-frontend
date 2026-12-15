@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { decodeBase58 } from "@dusk-network/app-core/account";
-import { resolveAccounts } from "@duskdomains/sdk/accounts";
+import { decodeBase58 } from "@dusk-network/primitives";
 import { releaseFor } from "@duskdomains/sdk/releases";
 
 import { createDuskNames } from "./dusk-names.js";
@@ -31,8 +30,6 @@ test("the connected account's verified primary name is read through the lens, on
       },
       releaseFor,
     }),
-    // The check of a name's account isn't needed for a primary name.
-    loadAccounts: async () => assert.fail("loaded the account check"),
     nodeUrl: "https://node.example",
   });
   // A failed read isn't kept: the next lookup reads again.
@@ -46,9 +43,27 @@ test("the connected account's verified primary name is read through the lens, on
   // A network without a Dusk Domains release has no names to read.
   const none = createDuskNames({ chainId: "dusk:9", load: async () => ({ createLensReader: async () => assert.fail(), releaseFor }), nodeUrl: "x" });
   assert.equal(await none.primaryName(ACCOUNT), "");
+  assert.deepEqual(await none.resolveName("alice.dusk"), { status: "Unsupported" });
+});
+
+test("a failed lens load is retried and an invalid name never loads it", async () => {
+  let loads = 0;
+  const names = createDuskNames({
+    chainId: "dusk:2",
+    load: async () => {
+      if (++loads === 1) throw new Error("offline");
+      return { createLensReader: () => ({ resolve: async () => ({ status: "Absent" }) }), releaseFor };
+    },
+  });
+  await assert.rejects(names.resolveName("invalid"));
+  assert.equal(loads, 0);
+  await assert.rejects(names.resolveName("alice.dusk"));
+  assert.deepEqual(await names.resolveName("alice.dusk"), { status: "Absent" });
+  assert.equal(loads, 2);
 });
 
 test("a .dusk name's public account is read through the lens, checked as a key, and kept a minute", async () => {
+  let now = 0;
   const asked = [];
   let fail = true;
   // What each name's records hold: carol.dusk's isn't a valid key.
@@ -68,18 +83,20 @@ test("a .dusk name's public account is read through the lens, checked as a key, 
       }),
       releaseFor,
     }),
-    loadAccounts: async () => ({ resolveAccounts }),
+    now: () => now,
     nodeUrl: "https://node.example",
   });
-  await assert.rejects(names.resolveName("Alice.dusk", { now: 0 }));
+  await assert.rejects(names.resolveName("Alice.dusk"));
   fail = false;
-  assert.deepEqual(await names.resolveName("Alice.dusk", { now: 1 }), { account: ACCOUNT });
-  assert.deepEqual(await names.resolveName("alice.dusk", { now: 59_000 }), { account: ACCOUNT });
-  assert.deepEqual(await names.resolveName("bob.dusk", { now: 2 }), { status: "Expired" });
+  assert.deepEqual(await names.resolveName("Alice.dusk"), { account: ACCOUNT });
+  now = 59_000;
+  assert.deepEqual(await names.resolveName("alice.dusk"), { account: ACCOUNT });
+  assert.deepEqual(await names.resolveName("bob.dusk"), { status: "Expired" });
   // An active name whose record isn't a valid key names no account.
-  assert.deepEqual(await names.resolveName("carol.dusk", { now: 3 }), { status: "Active" });
+  assert.deepEqual(await names.resolveName("carol.dusk"), { status: "Active" });
   assert.deepEqual(asked, ["alice.dusk", "alice.dusk", "bob.dusk", "carol.dusk"]);
   // A minute on, the name is read again: it may point elsewhere by now.
-  await names.resolveName("alice.dusk", { now: 61_001 });
+  now = 61_001;
+  await names.resolveName("alice.dusk");
   assert.equal(asked.length, 5);
 });

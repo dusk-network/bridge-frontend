@@ -2,16 +2,15 @@
 // rebuilt from the route and the source transaction hash; stored fields only
 // save work (where a search left off) or remember what this browser sent.
 // Which payout or credit on the other side is a transfer's, each paying one
-// transfer in the order they were sent, @dusk-network/app-core/bridge says.
+// transfer in the order they were sent, @dusk-network/protocols/bridge says.
 
-import { CREDIT_WINDOW_MS, depositArrivals, migrationFacts, migrationPayouts, serviceArrivals } from "@dusk-network/app-core/bridge";
-import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
-import { isAccount } from "@dusk-network/app-core/account";
-import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/app-core/duskevm";
+import { isAccount, memoText } from "@dusk-network/primitives";
+import { CREDIT_WINDOW_MS, depositArrivals, migrationFacts, migrationPayouts, serviceArrivals } from "@dusk-network/protocols/bridge";
+import { WithdrawalError } from "@dusk-network/protocols/duskevm-withdrawals";
+import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/protocols/duskevm";
 import { observeDepositStatus } from "@dusk/evm-sdk";
 import { decodeFunctionData, toHex } from "viem";
 
-import { memoText } from "./dusk-node.js";
 import { WEI_PER_LUX } from "./format.js";
 import { createHyperlaneTracking } from "./hyperlane-tracking.js";
 import { MIGRATION_ABI } from "./legacy-migration.js";
@@ -88,7 +87,7 @@ const failed = (note, extra = {}) => ({ ...extra, note, status: "failed" });
 const completed = (extra = {}) => ({ ...extra, note: "", status: "completed" });
 
 /**
- * A transfer's arrival as @dusk-network/app-core/bridge gives it, in this
+ * A transfer's arrival as @dusk-network/protocols/bridge gives it, in this
  * page's words: completed, failed when it pays nothing out, or pending,
  * with where the search stopped. A read that failed throws, as any check's.
  */
@@ -130,7 +129,7 @@ const isMethodMissing = (error) =>
 
 /**
  * @param {object} deps
- * @param {object} deps.archive the Dusk node's archive (@dusk-network/app-core/history)
+ * @param {object} deps.archive the Dusk node's archive (@dusk-network/protocols/history)
  * @param {object} deps.config the deployment config
  * @param {object} deps.node the Dusk node client
  * @param {(network: string, method: string, params: unknown[]) => Promise<any>} deps.rpc

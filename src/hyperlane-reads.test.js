@@ -1,19 +1,18 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { accountToRawKey } from "@dusk-network/app-core/account";
+import { EVM_TRANSFER_GAS_FALLBACK, HYPERLANE_EVM_ABI, isNative } from "@dusk-network/protocols/hyperlane";
+import { accountToRawKey, fromHex, toHex } from "@dusk-network/primitives";
 import { encodeAbiParameters, encodeFunctionResult, pad, toEventSelector } from "viem";
 
-import { createDriverLoader, fromHex, toHex } from "./data-driver.js";
 import { createDuskNode } from "./dusk-node.js";
-import { HYPERLANE_EVM_ABI, duskRecipientHash } from "./hyperlane.js";
-import { MAILBOX_FULL, ROUTE_NOT_AS_BOOKED, createHyperlaneReads } from "./hyperlane-reads.js";
+import { duskRecipientHash } from "./hyperlane.js";
+import { createHyperlaneReads } from "./hyperlane-reads.js";
+import { createServices } from "./services.js";
 import { LIVE_ACCOUNT as ACCOUNT, LIVE_EVM as EVM } from "./test-helpers/kit.js";
 import { T, cfg } from "./test-helpers/profiles.js";
 
 const NODE = cfg.dusk.nodeUrl;
-const loadDriver = createDriverLoader({ fetch: async (url) => new Response(await readFile(new URL(`../public${url}`, import.meta.url))) });
 
 const u64 = (value) => {
   const out = new Uint8Array(8);
@@ -43,11 +42,11 @@ function fakeNode(answers, { events = [] } = {}) {
 function bookedAnswers() {
   const answers = {};
   for (const token of Object.values(T)) {
-    answers[`${token.dusk.route}/enrolled_router`] = padded(token.evm.token);
-    answers[`${token.dusk.route}/quote_transfer_remote`] = u64(16_876_000_000n);
+    answers[`${token.route}/enrolled_router`] = padded(token.evmToken);
+    answers[`${token.route}/quote_transfer_remote`] = u64(16_876_000_000n);
     // WarpNative reports 5, a collateral route 7: the contracts can't be upgraded.
-    answers[`${token.dusk.route}/state_version`] = Uint8Array.of(token.native ? 5 : 7, 0, 0, 0);
-    if (!token.native) answers[`${token.dusk.route}/wrapped_token`] = fromHex(token.dusk.token);
+    answers[`${token.route}/state_version`] = Uint8Array.of(isNative(token) ? 5 : 7, 0, 0, 0);
+    if (!isNative(token)) answers[`${token.route}/wrapped_token`] = fromHex(token.token);
   }
   answers[`${cfg.hyperlane.dusk.mailbox}/fee_credit`] = u64(0);
   answers[`${cfg.hyperlane.dusk.mailbox}/memory_bytes`] = u64(393_216);
@@ -60,13 +59,13 @@ function bookedAnswers() {
  */
 const bookedRpc = (override = {}) => async (_network, method, params) => {
   if (method !== "eth_call") return null;
-  const token = Object.values(T).find((each) => each.evm.token.toLowerCase() === params[0].to.toLowerCase());
-  return encodeFunctionResult({ abi: HYPERLANE_EVM_ABI, functionName: "routers", result: override[token.symbol] ?? `0x${token.dusk.route}` });
+  const token = Object.values(T).find((each) => each.evmToken.toLowerCase() === params[0].to.toLowerCase());
+  return encodeFunctionResult({ abi: HYPERLANE_EVM_ABI, functionName: "routers", result: override[token.symbol] ?? `0x${token.route}` });
 };
 
 test("a route is checked against the book before anything is signed: where it sends, what it locks, and the Mailbox's room", async () => {
   const { asked, node } = fakeNode(bookedAnswers());
-  const reads = createHyperlaneReads({ cfg, loadDriver, node, rpc: bookedRpc() });
+  const reads = createHyperlaneReads({ cfg, node, rpc: bookedRpc() });
   for (const token of Object.values(T)) {
     await reads.checkRoute(token);
     assert.equal(await reads.dispatchFee(token), 16_876_000_000n);
@@ -78,49 +77,49 @@ test("a route is checked against the book before anything is signed: where it se
   assert.equal(asked.find((each) => each.fnName === "enrolled_router").args, "a736aa00");
 
   // A router to another token, a route of another kind, or a full Mailbox: nothing is sent.
-  const wrongRouter = { ...bookedAnswers(), [`${T.EURd.dusk.route}/enrolled_router`]: padded(T.USDd.evm.token) };
-  await assert.rejects(createHyperlaneReads({ cfg, loadDriver, node: fakeNode(wrongRouter).node, rpc: bookedRpc() }).checkRoute(T.EURd), { message: ROUTE_NOT_AS_BOOKED });
-  const wrongToken = { ...bookedAnswers(), [`${T.USDd.dusk.route}/wrapped_token`]: fromHex(T.EURd.dusk.token) };
-  await assert.rejects(createHyperlaneReads({ cfg, loadDriver, node: fakeNode(wrongToken).node, rpc: bookedRpc() }).checkRoute(T.USDd), { message: ROUTE_NOT_AS_BOOKED });
-  const notNative = { ...bookedAnswers(), [`${T.DUSK.dusk.route}/state_version`]: Uint8Array.of(7, 0, 0, 0) };
-  await assert.rejects(createHyperlaneReads({ cfg, loadDriver, node: fakeNode(notNative).node, rpc: bookedRpc() }).checkRoute(T.DUSK), { message: ROUTE_NOT_AS_BOOKED });
+  const wrongRouter = { ...bookedAnswers(), [`${T.EURd.route}/enrolled_router`]: padded(T.USDd.evmToken) };
+  await assert.rejects(createHyperlaneReads({ cfg, node: fakeNode(wrongRouter).node, rpc: bookedRpc() }).checkRoute(T.EURd), { code: "route-not-as-booked" });
+  const wrongToken = { ...bookedAnswers(), [`${T.USDd.route}/wrapped_token`]: fromHex(T.EURd.token) };
+  await assert.rejects(createHyperlaneReads({ cfg, node: fakeNode(wrongToken).node, rpc: bookedRpc() }).checkRoute(T.USDd), { code: "route-not-as-booked" });
+  const notNative = { ...bookedAnswers(), [`${T.DUSK.route}/state_version`]: Uint8Array.of(7, 0, 0, 0) };
+  await assert.rejects(createHyperlaneReads({ cfg, node: fakeNode(notNative).node, rpc: bookedRpc() }).checkRoute(T.DUSK), { code: "route-not-as-booked" });
   const full = { ...bookedAnswers(), [`${cfg.hyperlane.dusk.mailbox}/memory_bytes`]: u64(3n * 1024n ** 3n) };
-  await assert.rejects(createHyperlaneReads({ cfg, loadDriver, node: fakeNode(full).node, rpc: bookedRpc() }).checkMailbox(T.DUSK, 1n), { message: MAILBOX_FULL });
+  await assert.rejects(createHyperlaneReads({ cfg, node: fakeNode(full).node, rpc: bookedRpc() }).checkMailbox(T.DUSK, 1n), { code: "mailbox-full" });
   // A route of another kind than the book's: a WarpDrc20, say, for EURd's collateral route.
-  const synthetic = { ...bookedAnswers(), [`${T.EURd.dusk.route}/state_version`]: Uint8Array.of(8, 0, 0, 0) };
-  await assert.rejects(createHyperlaneReads({ cfg, loadDriver, node: fakeNode(synthetic).node, rpc: bookedRpc() }).checkRoute(T.EURd), { message: ROUTE_NOT_AS_BOOKED });
+  const synthetic = { ...bookedAnswers(), [`${T.EURd.route}/state_version`]: Uint8Array.of(8, 0, 0, 0) };
+  await assert.rejects(createHyperlaneReads({ cfg, node: fakeNode(synthetic).node, rpc: bookedRpc() }).checkRoute(T.EURd), { code: "route-not-as-booked" });
   // A route with standing credit is no new payer.
   const credited = { ...full, [`${cfg.hyperlane.dusk.mailbox}/fee_credit`]: u64(1) };
-  await createHyperlaneReads({ cfg, loadDriver, node: fakeNode(credited).node, rpc: bookedRpc() }).checkMailbox(T.DUSK, 1n);
+  await createHyperlaneReads({ cfg, node: fakeNode(credited).node, rpc: bookedRpc() }).checkMailbox(T.DUSK, 1n);
 });
 
 test("a holder's balance and allowance are read as the canonical DRC20 names accounts: its raw key, and the route as a contract", async () => {
   const answers = {
-    [`${T.EURd.dusk.token}/allowance`]: u64(999_233_154_034n),
-    [`${T.EURd.dusk.token}/balance_of`]: u64(49_805_396_789n),
-    [`${T.EURd.dusk.token}/paused`]: Uint8Array.of(0),
+    [`${T.EURd.token}/allowance`]: u64(999_233_154_034n),
+    [`${T.EURd.token}/balance_of`]: u64(49_805_396_789n),
+    [`${T.EURd.token}/paused`]: Uint8Array.of(0),
   };
   const { asked, node } = fakeNode(answers);
-  const reads = createHyperlaneReads({ cfg, loadDriver, node, rpc: async () => null });
+  const reads = createHyperlaneReads({ cfg, node, rpc: async () => null });
   assert.equal(await reads.tokenBalance(T.EURd, ACCOUNT), 49_805_396_789n);
   assert.equal(await reads.allowance(T.EURd, ACCOUNT), 999_233_154_034n);
   assert.equal(await reads.paused(T.EURd), false);
   const raw = toHex(accountToRawKey(ACCOUNT));
   assert.equal(asked[0].args, `00${raw}`);
   assert.equal(asked[1].args.slice(0, 2 + 386), `00${raw}`);
-  assert.ok(asked[1].args.slice(388).startsWith(`02${T.EURd.dusk.route}`), asked[1].args);
-  await assert.rejects(reads.tokenBalance(T.EURd, EVM), /isn't a Dusk account/u);
+  assert.ok(asked[1].args.slice(388).startsWith(`02${T.EURd.route}`), asked[1].args);
+  assert.throws(() => reads.tokenBalance(T.EURd, EVM), { code: "not-an-account" });
 });
 
 test("each route's escrow is read by the account's recipient hash", async () => {
   const hash = duskRecipientHash(ACCOUNT);
   const answers = {};
   for (const token of Object.values(T)) {
-    answers[`${token.dusk.route}/is_registered`] = Uint8Array.of(token.symbol === "DUSK" ? 1 : 0);
-    answers[`${token.dusk.route}/pending_balance`] = u64(token.symbol === "EURd" ? 10_000_000n : 0n);
+    answers[`${token.route}/is_registered`] = Uint8Array.of(token.symbol === "DUSK" ? 1 : 0);
+    answers[`${token.route}/pending_balance`] = u64(token.symbol === "EURd" ? 10_000_000n : 0n);
   }
   const { asked, node } = fakeNode(answers);
-  const read = await createHyperlaneReads({ cfg, loadDriver, node, rpc: async () => null }).escrow(hash);
+  const read = await createHyperlaneReads({ cfg, node, rpc: async () => null }).escrow(hash);
   assert.deepEqual(
     read.map((each) => [each.token.symbol, each.registered, each.pending]),
     [
@@ -132,11 +131,29 @@ test("each route's escrow is read by the account's recipient hash", async () => 
   assert.ok(asked.every((each) => each.args === hash.slice(2)));
 });
 
+test("the page batches escrow reads through Multicall and retries them directly if the batch fails", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    if (url.endsWith("/aggregate")) return new Response("unavailable", { status: 500 });
+    return new Response(url.endsWith("/is_registered") ? Uint8Array.of(0) : u64(9_007_199_254_740_993n));
+  });
+  const { hyperlane } = createServices(cfg);
+  const token = T.EURd;
+  const [held] = await hyperlane.escrow(duskRecipientHash(ACCOUNT), [token]);
+  assert.deepEqual(held, { pending: 9_007_199_254_740_993n, registered: false, token });
+  assert.deepEqual(calls, [
+    `${NODE}/on/contracts:${cfg.multicall.contractId}/aggregate`,
+    `${NODE}/on/contracts:${token.route}/is_registered`,
+    `${NODE}/on/contracts:${token.route}/pending_balance`,
+  ]);
+});
+
 test("a Dusk transfer's message ID is its own transaction's dispatch_id, from the Mailbox", async () => {
   const hash = "86123720ef95abd0bc11583123b1c8f633195188fca0f1df985d1084a99b383f";
   const id = "ed2cb1330bb4746d16af2e23b0d68272a74c890459bd4702352de0b294d1213b";
   const event = (patch) => ({ data: id, origin: hash, reverted: false, source: cfg.hyperlane.dusk.mailbox, topic: "dispatch_id", ...patch });
-  const read = (events) => createHyperlaneReads({ cfg, loadDriver, node: fakeNode({}, { events }).node, rpc: async () => null }).dispatchedId(hash, 4_888_567n);
+  const read = (events) => createHyperlaneReads({ cfg, node: fakeNode({}, { events }).node, rpc: async () => null }).dispatchedId(hash, 4_888_567n);
   // Another transaction's, another contract's, or one reverted is not this transfer's.
   assert.equal(await read([event({ origin: "11".repeat(32) }), event({ source: "22".repeat(32) }), event({ reverted: true })]), null);
   assert.equal(await read([event({ data: "33".repeat(32), origin: "11".repeat(32) }), event({})]), `0x${id}`);
@@ -153,7 +170,7 @@ test("Sepolia is read through the EVM wallet while it's on Sepolia, and the depl
     return answer(method);
   };
   let wallet = { chainId: 11155111, provider: { request: async ({ method }) => (viaWallet.push(method), answer(method)) } };
-  const reads = createHyperlaneReads({ cfg, loadDriver, node: fakeNode({}).node, rpc, wallet: () => wallet });
+  const reads = createHyperlaneReads({ cfg, node: fakeNode({}).node, rpc, wallet: () => wallet });
   assert.equal((await reads.evmState(T.DUSK, "0x75685f9D88749B583732B40d56fe007cD404b72D")).deliveryFeeWei, 132_000_000_001n);
   assert.deepEqual([viaWallet.sort(), viaRpc], [["eth_call", "eth_call", "eth_gasPrice", "eth_getBalance"], []]);
   // On another chain, the RPC of the chain's network, Sepolia's.
@@ -177,19 +194,19 @@ test("a Sepolia transfer's receipt gives its message ID, what it sent and to who
     gasUsed: "0x3e8",
     logs: [
       // Another contract's DispatchId-like log isn't the Mailbox's.
-      { address: token.evm.token, data: "0x", topics: [toEventSelector("DispatchId(bytes32)"), pad("0x01")] },
+      { address: token.evmToken, data: "0x", topics: [toEventSelector("DispatchId(bytes32)"), pad("0x01")] },
       {
-        address: token.evm.token,
+        address: token.evmToken,
         data: encodeAbiParameters([{ type: "uint256" }], [10_000_000n]),
         topics: [toEventSelector("SentTransferRemote(uint32,bytes32,uint256)"), pad("0x4455534c"), hash],
       },
       { address: cfg.hyperlane.evm.mailbox.toLowerCase(), data: "0x", topics: [toEventSelector("DispatchId(bytes32)"), id] },
     ],
     status: "0x1",
-    to: token.evm.token.toLowerCase(),
+    to: token.evmToken.toLowerCase(),
   };
   const rpc = async (network, method) => ({ eth_getBlockByNumber: { timestamp: "0x6a2b5c90" }, eth_getTransactionReceipt: receipt })[method];
-  const read = await createHyperlaneReads({ cfg, loadDriver, node: fakeNode({}).node, rpc }).evmTransfer("0xaa", token);
+  const read = await createHyperlaneReads({ cfg, node: fakeNode({}).node, rpc }).evmTransfer("0xaa", token);
   assert.deepEqual(read, {
     at: 0x6a2b5c90 * 1_000,
     blockNumber: 0xb98c1cn,
@@ -198,19 +215,19 @@ test("a Sepolia transfer's receipt gives its message ID, what it sent and to who
     from: EVM,
     messageId: id,
     sent: { amount: 10_000_000n, destination: 1146442572, recipient: hash },
-    to: token.evm.token.toLowerCase(),
+    to: token.evmToken.toLowerCase(),
   });
   // Not mined yet: nothing to say.
-  assert.equal(await createHyperlaneReads({ cfg, loadDriver, node: fakeNode({}).node, rpc: async () => null }).evmTransfer("0xaa", token), null);
+  assert.equal(await createHyperlaneReads({ cfg, node: fakeNode({}).node, rpc: async () => null }).evmTransfer("0xaa", token), null);
 });
 
 test("a route's router is read again for every transfer: one enrolled since the review is refused", async () => {
   const answers = bookedAnswers();
-  const reads = createHyperlaneReads({ cfg, loadDriver, node: fakeNode(answers).node, rpc: bookedRpc() });
+  const reads = createHyperlaneReads({ cfg, node: fakeNode(answers).node, rpc: bookedRpc() });
   await reads.checkRoute(T.DUSK);
   // The route's owner enrolls another router for Sepolia after the review opened.
-  answers[`${T.DUSK.dusk.route}/enrolled_router`] = padded(T.EURd.evm.token);
-  await assert.rejects(reads.checkRoute(T.DUSK), { message: ROUTE_NOT_AS_BOOKED });
+  answers[`${T.DUSK.route}/enrolled_router`] = padded(T.EURd.evmToken);
+  await assert.rejects(reads.checkRoute(T.DUSK), { code: "route-not-as-booked" });
 });
 
 test("the Dusk transaction that delivered a message is the origin of the Mailbox's process_id for it, in the blocks asked", async () => {
@@ -225,19 +242,19 @@ test("the Dusk transaction that delivered a message is the origin of the Mailbox
       return { h4888145: { json: [event({ data: "11".repeat(32), origin: "22".repeat(32) })] }, h4888146: { json: [event({ source: "33".repeat(32) }), event({ reverted: true }), event({})] } };
     },
   };
-  const reads = createHyperlaneReads({ cfg, loadDriver, node, rpc: async () => null });
+  const reads = createHyperlaneReads({ cfg, node, rpc: async () => null });
   assert.deepEqual(await reads.processedOnDusk(`0x${id}`, { from: 4_888_144n, to: 4_888_147n }), { hash: delivery, height: 4_888_146n });
   // One query, a block an alias, from the first to the last asked.
-  assert.equal(selection, [4_888_144, 4_888_145, 4_888_146, 4_888_147].map((h) => `h${h}: contractEvents(height: ${h}) { json }`).join(" "));
+  assert.equal(selection, "query { " + [4_888_144, 4_888_145, 4_888_146, 4_888_147].map((h) => `h${h}: contractEvents(height: ${h}) { json }`).join(" ") + " }");
   assert.equal(await reads.processedOnDusk("0x" + "44".repeat(32), { from: 4_888_144n, to: 4_888_147n }), null);
 });
 
 test("both routers name each other before anything is locked or burned: Dusk's route enrolled to the Sepolia token, the token's router for Dusk the route", async () => {
-  const reads = (override) => createHyperlaneReads({ cfg, loadDriver, node: fakeNode(bookedAnswers()).node, rpc: bookedRpc(override) });
+  const reads = (override) => createHyperlaneReads({ cfg, node: fakeNode(bookedAnswers()).node, rpc: bookedRpc(override) });
   for (const token of Object.values(T)) await reads().checkRoute(token);
   // Sepolia's EURd token sending to another Dusk route: refused.
-  await assert.rejects(reads({ EURd: `0x${T.USDd.dusk.route}` }).checkRoute(T.EURd), { message: ROUTE_NOT_AS_BOOKED });
-  await assert.rejects(reads({ DUSK: pad("0x00") }).checkRoute(T.DUSK), { message: ROUTE_NOT_AS_BOOKED });
+  await assert.rejects(reads({ EURd: `0x${T.USDd.route}` }).checkRoute(T.EURd), { code: "route-not-as-booked" });
+  await assert.rejects(reads({ DUSK: pad("0x00") }).checkRoute(T.DUSK), { code: "route-not-as-booked" });
 });
 
 test("the whole charge of a transfer back to Dusk is read: its ETH, and the token it takes, refused where that's more than the amount", async () => {
@@ -246,29 +263,28 @@ test("the whole charge of a transfer back to Dusk is read: its ETH, and the toke
   const reads = (quotes) =>
     createHyperlaneReads({
       cfg,
-      loadDriver,
       node: fakeNode({}).node,
       rpc: async (_network, method) => (method === "eth_call" ? encodeFunctionResult({ abi: HYPERLANE_EVM_ABI, functionName: "quoteTransferRemote", result: quotes }) : null),
     });
   const args = { amount: 1_000_000n, recipient: duskRecipientHash(ACCOUNT) };
   // As HypERC20 12.3.0 answers it: the ETH for delivery, the amount, and a fee of nothing in the token.
-  const charge = await reads([{ amount: 132_000_000_001n, token: zero }, { amount: 1_000_000n, token: token.evm.token }, { amount: 0n, token: token.evm.token }]).transferCharge(token, args);
+  const charge = await reads([{ amount: 132_000_000_001n, token: zero }, { amount: 1_000_000n, token: token.evmToken }, { amount: 0n, token: token.evmToken }]).transferCharge(token, args);
   assert.deepEqual(charge, { native: 132_000_000_001n, token: 1_000_000n });
-  await assert.rejects(reads([{ amount: 1n, token: zero }, { amount: 1_000_000n, token: token.evm.token }, { amount: 5_000n, token: token.evm.token }]).transferCharge(token, args), {
-    message: "The bridge would also take 0.005 EURd as a fee, which this page can't show yet, so nothing was sent.",
+  await assert.rejects(reads([{ amount: 1n, token: zero }, { amount: 1_000_000n, token: token.evmToken }, { amount: 5_000n, token: token.evmToken }]).transferCharge(token, args), {
+    code: "token-fee", fee: 5_000n,
   });
-  await assert.rejects(reads([{ amount: 1n, token: zero }, { amount: 1_000_000n, token: token.evm.token }, { amount: 1n, token: T.USDd.evm.token }]).transferCharge(token, args), {
-    message: "The bridge would also charge another token, which this page can't show, so nothing was sent.",
+  await assert.rejects(reads([{ amount: 1n, token: zero }, { amount: 1_000_000n, token: token.evmToken }, { amount: 1n, token: T.USDd.evmToken }]).transferCharge(token, args), {
+    code: "other-token-fee",
   });
 });
 
 test("a wallet that reverts a read is believed; only a wallet that can't answer it hands it to the RPC", async () => {
   const viaRpc = [];
-  const rpc = async (_network, method) => (viaRpc.push(method), "0x10");
+  const rpc = async (_network, method) => (viaRpc.push(method), pad("0x01"));
   let failure;
   const wallet = { chainId: 11155111, provider: { request: async () => Promise.reject(failure) } };
-  const reads = createHyperlaneReads({ cfg, loadDriver, node: fakeNode({}).node, rpc, wallet: () => wallet });
-  const call = () => reads.evm("eth_call", [{ data: "0x", to: T.EURd.evm.token }, "latest"]);
+  const reads = createHyperlaneReads({ cfg, node: fakeNode({}).node, rpc, wallet: () => wallet });
+  const call = () => reads.deliveredOnEvm(`0x${"ab".repeat(32)}`);
   // A revert, however it's wrapped, and a call its node found the account can't pay for.
   for (const revert of [
     Object.assign(new Error("execution reverted"), { code: 3, data: "0x" }),
@@ -288,7 +304,19 @@ test("a wallet that reverts a read is believed; only a wallet that can't answer 
     new TypeError("Failed to fetch"),
   ]) {
     failure = unanswered;
-    assert.equal(await call(), "0x10");
+    assert.equal(await call(), true);
   }
   assert.equal(viaRpc.length, 5);
+});
+
+test("a failed estimate uses the protocol gas fallback, and the mined fee uses the transaction value", async () => {
+  const rpc = async (_network, method) => {
+    if (method === "eth_estimateGas") throw new Error("unavailable");
+    if (method === "eth_getTransactionByHash") return { value: "0x20000000000001" };
+    throw new Error(method);
+  };
+  const reads = createHyperlaneReads({ cfg, node: fakeNode({}).node, rpc });
+  const gas = await reads.transferGas(T.DUSK, { amount: 1n, owner: EVM, recipient: duskRecipientHash(ACCOUNT), value: 7n });
+  assert.equal(gas, EVM_TRANSFER_GAS_FALLBACK);
+  assert.equal(await reads.evmValue("0x01"), 9_007_199_254_740_993n);
 });

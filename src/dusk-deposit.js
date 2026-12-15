@@ -1,5 +1,5 @@
-import { depositCall } from "@dusk-network/app-core/duskevm";
-import { DEPOSIT_GAS } from "@dusk-network/app-core/gas";
+import { depositCall } from "@dusk-network/protocols/duskevm";
+import { DEPOSIT_GAS } from "@dusk-network/primitives";
 
 import { formatUnits } from "viem";
 import { config } from "./config.js";

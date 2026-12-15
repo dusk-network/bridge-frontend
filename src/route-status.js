@@ -1,10 +1,10 @@
 // How a route is doing before someone sends, as far as the chains say
-// (@dusk-network/app-core/bridge): read as its card opens, and said in a line
+// (@dusk-network/protocols/bridge): read as its card opens, and said in a line
 // under the route. It's only ever said: nothing waits for it, and nothing it
 // says stops anyone from sending.
 
-import { STATUS_MAX_AGE_MS } from "@dusk-network/app-core/bridge";
-import { durationWords } from "@dusk-network/app-core/format";
+import { STATUS_MAX_AGE_MS } from "@dusk-network/protocols/bridge";
+import { durationWords } from "@dusk-network/primitives";
 
 import { formatShort, formatShortDay } from "./format.js";
 

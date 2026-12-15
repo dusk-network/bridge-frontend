@@ -1,41 +1,22 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { decodeBase58 } from "@dusk-network/app-core/account";
+import { U64_MAX, accountToRawKey, toHex } from "@dusk-network/primitives";
+import { readTransferRemote } from "@dusk-network/protocols/hyperlane";
 
-import { createDriverLoader, toHex } from "./data-driver.js";
 import { sendDuskContractCall, useDuskWallet } from "./dusk-wallet.js";
-import { NOT_AN_EVM_RECIPIENT, U64_MAX, duskRecipientHash } from "./hyperlane.js";
-import { NOTHING_TO_CLAIM, NOT_CARRIED, approveRequest, claimRequest, transferRemoteRequest } from "./hyperlane-requests.js";
-import { MAILBOX_FULL, ROUTE_NOT_AS_BOOKED } from "./hyperlane-reads.js";
+import { duskRecipientHash } from "./hyperlane.js";
+import { MAILBOX_FULL, NOTHING_TO_CLAIM, NOT_AN_EVM_RECIPIENT, NOT_CARRIED, ROUTE_NOT_AS_BOOKED, approveRequest, claimRequest, transferRemoteRequest } from "./hyperlane-requests.js";
+import { hyperlaneChain } from "./test-helpers/hyperlane.js";
 import { duskCallLines, transferRemoteLines } from "./wallet-lines.js";
 import { amountsIn, byLabel } from "./pages.fixtures.js";
 import { ACCOUNT as OTHER, LIVE_ACCOUNT as SENDER, LIVE_EVM as EVM } from "./test-helpers/kit.js";
 import { T, cfg } from "./test-helpers/profiles.js";
 
-const loadDriver = createDriverLoader({ fetch: async (url) => new Response(await readFile(new URL(`../public${url}`, import.meta.url))) });
-
 const DUSK = 1_000_000_000n;
 const FEE = 16_876_000_000n;
 
-/** The node and the routes as a transfer finds them, each read counted. */
-function chain(patch = {}) {
-  const state = { allowance: 0n, balance: 100n * DUSK, fee: FEE, held: 50n * 1_000_000n, paused: false, pending: 0n, ...patch };
-  const read = [];
-  const reads = {
-    allowance: async () => (read.push("allowance"), state.allowance),
-    checkMailbox: async () => (read.push("mailbox"), state.mailbox ? Promise.reject(new Error(state.mailbox)) : undefined),
-    checkRoute: async () => (read.push("route"), state.route ? Promise.reject(new Error(state.route)) : undefined),
-    dispatchFee: async (_token, args = {}) => (read.push("fee"), (state.feeAsked = args), state.fee),
-    driver: () => loadDriver(cfg.hyperlane.driver.url, cfg.hyperlane.driver.sha256),
-    escrow: async (hash, tokens) => tokens.map((token) => ({ hash, pending: state.pending, registered: false, token })),
-    paused: async () => (read.push("paused"), state.paused),
-    tokenBalance: async () => (read.push("balance"), state.held),
-  };
-  const node = { accountBalance: async () => state.balance, gasPrice: async () => 3n };
-  return { node, read, reads, state };
-}
+const chain = (patch) => hyperlaneChain(cfg, { allowance: 0n, balance: 100n * DUSK, fee: FEE, held: 50_000_000n, ...patch });
 
 const transfer = (token, patch, request = {}) => {
   const { node, reads } = chain(patch);
@@ -47,7 +28,7 @@ test("DUSK to Sepolia deposits the amount and the route's quote, read as the req
   assert.deepEqual(
     { ...request, fnArgs: toHex(request.fnArgs) },
     {
-      contractId: T.DUSK.dusk.route,
+      contractId: T.DUSK.route,
       depositLux: DUSK + FEE,
       display: { label: "Bridge 1 DUSK to Sepolia", recipient: EVM },
       fee: FEE,
@@ -62,7 +43,7 @@ test("DUSK to Sepolia deposits the amount and the route's quote, read as the req
 
 test("EURd to Sepolia deposits only the route's quote, and goes out only once the route may take it", async () => {
   const request = await transfer(T.EURd, { allowance: 10_000_000n });
-  assert.deepEqual([request.contractId, request.depositLux, request.display.label], [T.EURd.dusk.route, FEE, "Bridge 10 EURd to Sepolia"]);
+  assert.deepEqual([request.contractId, request.depositLux, request.display.label], [T.EURd.route, FEE, "Bridge 10 EURd to Sepolia"]);
   await assert.rejects(transfer(T.EURd, { allowance: 9_999_999n }), { message: "The route may take 9.999999 EURd of yours, less than this transfer. Approve it first." });
   await assert.rejects(transfer(T.EURd, { allowance: 10_000_000n, held: 1n }), { message: "You have 0.000001 EURd, less than this transfer. Nothing was sent." });
   await assert.rejects(transfer(T.EURd, { allowance: 10_000_000n, paused: true }), { message: "EURd is paused on Dusk, so nothing was sent." });
@@ -75,9 +56,9 @@ test("nothing is built for a transfer the chain would refuse: no amount, too muc
   for (const amount of [0n, U64_MAX + 1n]) await assert.rejects(transfer(T.DUSK, {}, { amount }), { message: NOT_CARRIED });
   for (const recipient of [`0x${"11".repeat(32)}`, "0x0000000000000000000000000000000000000000", SENDER])
     await assert.rejects(transfer(T.DUSK, {}, { recipient }), { message: NOT_AN_EVM_RECIPIENT }, recipient);
-  const { node, read, reads } = chain({ route: ROUTE_NOT_AS_BOOKED });
+  const { node, calls, reads } = chain({ route: ROUTE_NOT_AS_BOOKED });
   await assert.rejects(transferRemoteRequest({ amount: DUSK, cfg, node, reads, recipient: EVM, sender: SENDER, token: T.DUSK }), { message: ROUTE_NOT_AS_BOOKED });
-  assert.deepEqual(read, ["route"]);
+  assert.deepEqual(calls.map(({ fn }) => fn), ["enrolled_router", "state_version"]);
   // The fee the review showed is the one sent, or nothing is.
   await assert.rejects(transfer(T.DUSK, { fee: FEE + 1n }, { reviewedFee: FEE }), { code: "FEE_CHANGED", fee: FEE + 1n, message: "Bridge fee is now 16.876000001 DUSK" });
   await transfer(T.DUSK, {}, { reviewedFee: FEE });
@@ -88,10 +69,10 @@ test("nothing is built for a transfer the chain would refuse: no amount, too muc
 test("an approval lets the route take exactly the amount, and only where the transfer after it can be paid", async () => {
   const { node, reads } = chain();
   const request = await approveRequest({ amount: 25_000_000n, cfg, gasPrice: 1n, node, reads, recipient: EVM, sender: SENDER, token: T.EURd });
-  assert.equal(toHex(request.fnArgs), `40787d0100000000` + `02` + T.EURd.dusk.route + "00".repeat(208 - 41));
+  assert.equal(toHex(request.fnArgs), `40787d0100000000` + `02` + T.EURd.route + "00".repeat(208 - 41));
   // The bridge fee the transfer after it will pay, read with it: its review shows it.
   assert.equal(request.fee, FEE);
-  assert.deepEqual([request.contractId, request.fnName, request.gas.limit, "depositLux" in request], [T.EURd.dusk.token, "approve", "3000000", false]);
+  assert.deepEqual([request.contractId, request.fnName, request.gas.limit, "depositLux" in request], [T.EURd.token, "approve", "3000000", false]);
   // The approval, the transfer and the route's fee, at their limits.
   const approve = (patch, amount = 25_000_000n) => approveRequest({ amount, cfg, gasPrice: 1n, ...chain(patch), recipient: EVM, sender: SENDER, token: T.EURd });
   await assert.rejects(approve({ balance: FEE + 7_999_999n }), { message: /^It needs 16\.884 DUSK, with its fees/u });
@@ -101,13 +82,11 @@ test("an approval lets the route take exactly the amount, and only where the tra
 
 test("an account claims its own escrow with claim_pending, and another claims it for it with claim_pending_for and its key", async () => {
   const own = await claimRequest({ account: SENDER, gasPrice: 1n, ...chain({ pending: 10_000_000n }), signer: SENDER, token: T.EURd });
-  assert.deepEqual([own.contractId, own.fnName, own.fnArgs.length, own.gas.limit, own.pending], [T.EURd.dusk.route, "claim_pending", 0, "3000000", 10_000_000n]);
+  assert.deepEqual([own.contractId, own.fnName, own.fnArgs.length, own.gas.limit, own.pending], [T.EURd.route, "claim_pending", 0, "3000000", 10_000_000n]);
   assert.equal(own.display.label, "Claim 10 EURd from the bridge");
   const forIt = await claimRequest({ account: SENDER, gasPrice: 1n, ...chain({ pending: 10_000_000n }), signer: OTHER, token: T.EURd });
   assert.deepEqual([forIt.fnName, forIt.gas.limit], ["claim_pending_for", "80000000"]);
-  // The key as the route decodes it, written by the Hyperlane driver.
-  const driver = await loadDriver(cfg.hyperlane.driver.url, cfg.hyperlane.driver.sha256);
-  assert.deepEqual(driver.decodeInputFn("claim_pending_for", forIt.fnArgs), { account: [...decodeBase58(SENDER)] });
+  assert.deepEqual(forIt.fnArgs, Uint8Array.of(...accountToRawKey(SENDER), ...new Uint8Array(7)));
   await assert.rejects(claimRequest({ account: SENDER, gasPrice: 1n, ...chain(), signer: SENDER, token: T.EURd }), { message: NOTHING_TO_CLAIM });
   // Without DUSK for the fee, another account can claim it.
   await assert.rejects(claimRequest({ account: SENDER, gasPrice: 1n, ...chain({ balance: 0n, pending: 1n }), signer: SENDER, token: T.EURd }), {
@@ -131,7 +110,7 @@ test("Dusk Wallet gets the request the review showed, with its deposit, and show
   assert.deepEqual(sent, [
     {
       kind: "contract_call",
-      contractId: `0x${T.DUSK.dusk.route}`,
+      contractId: `0x${T.DUSK.route}`,
       deposit: (DUSK + FEE).toString(),
       display: { label: "Bridge 1 DUSK to Sepolia", recipient: EVM },
       expected: { account: SENDER, chainId: "dusk:1" },
@@ -152,7 +131,7 @@ test("an EVM wallet's lines for a transfer back to Dusk name the token, Dusk's d
   const lines = byLabel(transferRemoteLines({ amount: 32_156_353n, cfg, recipientHash: duskRecipientHash(SENDER), token: T.USDd, value: 132_000_000_001n }));
   // Field by field: the token's own contract, its transferRemote to Dusk's domain and the account's hash for the account it pays,
   // the amount in the token's smallest unit (and in its own units), and the delivery fee as its value.
-  assert.equal(lines["Interacting with"].address, T.USDd.evm.token);
+  assert.equal(lines["Interacting with"].address, T.USDd.evmToken);
   assert.equal(lines.Method.value, "transferRemote");
   assert.equal(lines.destination.value, "1146442572");
   assert.equal(lines.recipient.value, "0x2acf0348cca26cf2d0a4ecbddde6e7abd3d54b2e581a73a7741301e1b411b69b");
@@ -168,13 +147,14 @@ test("an approval is asked for only once the transfer after it could go: the rec
   };
   const notBooked = approve({ route: ROUTE_NOT_AS_BOOKED });
   await assert.rejects(notBooked.request, { message: ROUTE_NOT_AS_BOOKED });
-  assert.deepEqual(notBooked.world.read, ["route"]);
+  assert.deepEqual(notBooked.world.calls.map(({ fn }) => fn), ["enrolled_router", "state_version", "wrapped_token"]);
   await assert.rejects(approve({ mailbox: MAILBOX_FULL }).request, { message: MAILBOX_FULL });
   await assert.rejects(approve({}, { recipient: `0x${"11".repeat(32)}` }).request, { message: NOT_AN_EVM_RECIPIENT });
   // The route is quoted for the transfer itself.
   const fine = approve({});
   await fine.request;
-  assert.deepEqual(fine.world.state.feeAsked, { amount: 25_000_000n, recipient: EVM });
+  const quote = readTransferRemote(fine.world.calls.find(({ fn }) => fn === "quote_transfer_remote").args);
+  assert.deepEqual([quote.amount, quote.recipient, quote.destination], [25_000_000n, EVM, 11155111]);
 });
 
 test("a claim of EURd or USDd isn't built while the token is paused: the route can't pay it out", async () => {
@@ -211,11 +191,11 @@ test("a call Dusk Wallet can't read is listed to check against its window: metho
     return `${bytes.length} bytes · sha256=${hash.slice(0, 12)}…${hash.slice(-8)}`;
   };
   const rows = (list) => list.map(({ detail, label, value }) => [label, value, detail ?? ""]);
-  const { reads } = chain({ allowance: DUSK, pending: 2_000_000n });
+  const { node, reads } = chain({ allowance: DUSK, pending: 2_000_000n });
 
   // DUSK to Sepolia: the route's transfer_remote, read back from its own bytes.
   const dusk = await transfer(T.DUSK, {}, { amount: DUSK });
-  assert.deepEqual(rows(await callDetails(dusk, { cfg, reads, token: T.DUSK })), [
+  assert.deepEqual(rows(await callDetails(dusk, { cfg, token: T.DUSK })), [
     ["Method", "transfer_remote", ""],
     ["Contract", "979fb7…ee5a0b", ""],
     ["Call data", callData(dusk.fnArgs), ""],
@@ -224,31 +204,35 @@ test("a call Dusk Wallet can't read is listed to check against its window: metho
     ["Amount", "1 DUSK (1000000000 Lux)", ""],
     ["Deposit", "17.876 DUSK", "the amount and the bridge fee"],
   ]);
+  await assert.rejects(callDetails({ ...dusk, fnArgs: dusk.fnArgs.slice(1) }, { cfg, token: T.DUSK }), /transfer arguments/u);
   // The contract as the wallet prints it, all of it on hover.
-  assert.equal((await callDetails(dusk, { cfg, reads, token: T.DUSK }))[1].full, T.DUSK.dusk.route);
+  assert.equal((await callDetails(dusk, { cfg, token: T.DUSK }))[1].full, T.DUSK.route);
   // A token issued on Dusk: its own units; the deposit is the bridge fee alone.
   const eurd = await transfer(T.EURd, { allowance: 10_000_000n });
-  assert.deepEqual(rows(await callDetails(eurd, { cfg, reads, token: T.EURd })).slice(5), [
+  assert.deepEqual(rows(await callDetails(eurd, { cfg, token: T.EURd })).slice(5), [
     ["Amount", "10 EURd (10000000 units)", ""],
     ["Deposit", "16.876 DUSK", "the bridge fee"],
   ]);
 
   // A claim of what the route holds: for the account that signs, or for another, by its key.
-  const { node } = chain({ pending: 2_000_000n });
   const own = await claimRequest({ account: SENDER, cfg, gasPrice: 1n, node, reads, signer: SENDER, token: T.EURd });
-  assert.deepEqual(rows(await callDetails(own, { cfg, reads, token: T.EURd })), [
+  assert.deepEqual(rows(await callDetails(own, { cfg, token: T.EURd })), [
     ["Method", "claim_pending", ""],
     ["Contract", "78ff6b…d6aef8", ""],
     ["Call data", callData(own.fnArgs), ""],
     ["Arguments", "None: it pays the account that signs", ""],
   ]);
   const forIt = await claimRequest({ account: SENDER, cfg, gasPrice: 1n, node, reads, signer: OTHER, token: T.EURd });
-  assert.deepEqual(rows(await callDetails(forIt, { cfg, reads, token: T.EURd })).slice(2), [
+  assert.deepEqual(rows(await callDetails(forIt, { cfg, token: T.EURd })).slice(2), [
     ["Call data", callData(forIt.fnArgs), ""],
     ["Account", SENDER, ""],
   ]);
 
+  const malformed = forIt.fnArgs.slice();
+  malformed[199] = 1;
+  await assert.rejects(callDetails({ ...forIt, fnArgs: malformed }, { cfg, token: T.EURd }), /account/u);
+
   // An approve the wallet reads itself, as an allowance: nothing to list.
   const approve = await approveRequest({ amount: 10_000_000n, cfg, gasPrice: 1n, node, reads, recipient: EVM, sender: SENDER, token: T.EURd });
-  assert.equal(await callDetails(approve, { cfg, reads, token: T.EURd }), null);
+  assert.equal(await callDetails(approve, { cfg, token: T.EURd }), null);
 });

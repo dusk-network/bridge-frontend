@@ -3,10 +3,10 @@ import {
   createWebPopupProviderDetail,
   isDuskError,
   isWebPopupProvider,
-} from "@dusk/connect";
+} from "@dusk-network/connect";
+import { toHex } from "@dusk-network/primitives";
 
 import { config } from "./config.js";
-import { toHex } from "./data-driver.js";
 
 // Dusk Connect is used for the account, signing and sending only. Chain state
 // is read from the deployment's own node (see dusk-node.js).

@@ -23,7 +23,7 @@ export async function readDepositLag({ l1Block, node, rpcBatch }) {
     { method: "eth_call", params: [{ data: L1_BLOCK_NUMBER, to: l1Block }, "latest"] },
   ]);
   if (!head?.timestamp || !origin || origin === "0x") throw new Error("DuskEVM didn't say which Dusk block it's on.");
-  const data = await node.query(`block(height: ${BigInt(origin)}) { header { timestamp } }`);
+  const data = await node.query(`query { block(height: ${BigInt(origin)}) { header { timestamp } } }`);
   const at = data?.block?.header?.timestamp;
   if (at === undefined || at === null) throw new Error("Dusk didn't give that block's time.");
   return Math.max(0, Number(BigInt(head.timestamp)) - Number(at));

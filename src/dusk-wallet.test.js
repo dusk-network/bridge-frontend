@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DuskError, isDuskError } from "@dusk/connect";
+import { DuskError, isDuskError } from "@dusk-network/connect";
 
 import {
   DUSK_ACCOUNT_CHANGED,
@@ -442,7 +442,7 @@ test("omitting the optional account still pins both resolved account and chainId
 });
 
 test("disconnected sendDuskTransfer with blocked initial open reuses ONE retried popup window across connect and send", async () => {
-  const { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION } = await import("@dusk/connect/popup");
+  const { POPUP_PROTOCOL_ID, POPUP_PROTOCOL_VERSION } = await import("@dusk-network/connect/popup");
   const connectUrl = "https://apps.testnet.dusk.network/wallet/connect.html";
   const walletOrigin = new URL(connectUrl).origin;
   const boot = "a".repeat(32);

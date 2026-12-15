@@ -1,73 +1,6 @@
-// Reads from the deployment's own Dusk node. The wallet extension is only
-// asked to sign and send; chain state never comes through it.
-
-import { GAS_PRICE_MINIMUM, defaultGasPrice } from "@dusk-network/app-core/gas";
-import { createArchive, parseJsonExact, readContract } from "@dusk-network/app-core/history";
-
-import { fromHex } from "./data-driver.js";
-
-const RETRYABLE = new Set([429, 502, 503, 504]);
-const TX_FIELDS =
-  "blockHeight blockTimestamp err gasSpent id tx { txType memo callData { contractId fnName data } json }";
-
-/** How long one GraphQL read may take: an archive can be slow to answer, and none may hang the page. */
-const QUERY_TIMEOUT_MS = 60_000;
-
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// A transaction's own JSON is text inside the answer. Rusk writes its u64
-// amounts (value, deposit) as bare numbers, which JSON.parse rounds above
-// 2^53: app-core's parser reads an integer past that as its text instead;
-// amounts are read with BigInt either way.
-export { parseJsonExact };
-
-function normalizeHash(hash) {
-  const value = String(hash ?? "").replace(/^0x/iu, "").toLowerCase();
-  if (!/^[0-9a-f]{64}$/u.test(value))
-    throw new Error("Dusk transaction ID is invalid.");
-  return value;
-}
-
-function parseTransaction(raw) {
-  if (!raw) return null;
-  let json = null;
-  try {
-    json = raw.tx?.json ? parseJsonExact(raw.tx.json) : null;
-  } catch {
-    json = null;
-  }
-  return Object.freeze({
-    blockHeight: BigInt(raw.blockHeight),
-    blockTimestamp:
-      raw.blockTimestamp === undefined || raw.blockTimestamp === null
-        ? null
-        : BigInt(raw.blockTimestamp),
-    callData: raw.tx?.callData ?? null,
-    error: raw.err ?? null,
-    gasSpent: raw.gasSpent ?? null,
-    hash: raw.id ?? null,
-    json,
-    memo: raw.tx?.memo ?? null,
-  });
-}
-
-/** A transaction's memo as text: the node gives its bytes as hex. Empty for none. */
-export function memoText(hex) {
-  try {
-    return new TextDecoder().decode(fromHex(hex ?? ""));
-  } catch {
-    return "";
-  }
-}
-
-/** The last finalized block's height, as `lastBlockPair` gives it, or null. */
-function finalizedHeight(pair) {
-  try {
-    return BigInt(pair.json.last_finalized_block[0]);
-  } catch {
-    return null;
-  }
-}
+// Chain state comes from the deployment's Dusk node, independently of the wallet.
+import { createDuskNode as createNode } from "@dusk-network/dusk-node";
+import { GAS_PRICE_MINIMUM, defaultGasPrice, parseTxHash } from "@dusk-network/primitives";
 
 /**
  * A Dusk transaction this page sent, once it's confirmed, as the step after
@@ -85,112 +18,39 @@ export async function confirmedOnDusk(node, hash, what, { tries = 30, wait = 3_0
   throw new Error(`The ${what} isn't confirmed yet. Check Dusk Wallet's activity, then review again.`);
 }
 
-export function createDuskNode({ url, fetch = globalThis.fetch }) {
-  const base = String(url ?? "").replace(/\/+$/u, "");
-  if (!/^https?:\/\//iu.test(base))
-    throw new Error("The Dusk node URL must be an http(s) URL.");
+export function createDuskNode({ url, fetch }) {
+  const node = createNode({ fetch, timeoutMs: 60_000, url });
 
-  async function post(path, init) {
-    for (let attempt = 0; ; attempt += 1) {
-      const response = await fetch(`${base}${path}`, { method: "POST", ...init });
-      if (response.ok || attempt === 2 || !RETRYABLE.has(response.status))
-        return response;
-      await wait(250 * 2 ** attempt);
-    }
-  }
-
-  // GraphQL, as app-core's archive reads it: the query text itself, retried
-  // where the node is busy, its long integers kept exact.
-  const archive = createArchive({ fetch, timeoutMs: QUERY_TIMEOUT_MS, url: base });
-  const query = (selection) => archive.query(`query { ${selection} }`);
-
-  // A contract's read-only query: rkyv bytes in and out, as app-core reads
-  // it, retried where the node is busy and its refusal kept as the error.
-  const contractCall = (contractId, fnName, args) => readContract({ args, contractId, fetch, fnName, nodeUrl: base });
-
-  /**
-   * The gas price Dusk Wallet starts a transaction from (`defaultGasPrice`),
-   * from what waits in the node's mempool, as the wallet reads it: what the
-   * bridge asks for, so the wallet's window reads it as the network's price.
-   * Not the node's own median of what waits, which one transaction at a high
-   * price sets. And whether the network is busy: what waits asks more than
-   * that price pays. The minimum, not busy, where the mempool can't be read.
-   */
+  // Quote the same price as Dusk Wallet, including its fallback on a failed read.
   async function networkGas() {
     try {
-      const { busy, price } = defaultGasPrice({ mempool: (await query("mempoolTxs { gasPrice gasLimit }"))?.mempoolTxs });
+      const { mempoolTxs } = await node.query("query { mempoolTxs { gasPrice gasLimit } }");
+      const { busy, price } = defaultGasPrice({ mempool: mempoolTxs });
       return { busy, price };
     } catch {
       return { busy: false, price: GAS_PRICE_MINIMUM };
     }
   }
 
-  async function gasPrice() {
-    return (await networkGas()).price;
-  }
-
-  // Transaction lookups made in the same tick share one aliased query, with
-  // the last finalized block: a transaction in a block at or under it is
-  // kept, and later lookups of it on this page take it from here.
+  // The node batches concurrent lookups. Keep only finalized results across refreshes.
   const final = new Map();
-  let pending = [];
-  function transaction(hash) {
-    const id = normalizeHash(hash);
-    if (final.has(id)) return Promise.resolve(final.get(id));
-    return new Promise((resolve, reject) => {
-      pending.push({ id, reject, resolve });
-      if (pending.length === 1) queueMicrotask(flushTransactions);
-    });
-  }
-  async function flushTransactions() {
-    const batch = pending;
-    pending = [];
-    const ids = [...new Set(batch.map(({ id }) => id))];
-    try {
-      const data = await query(
-        [...ids.map((id, index) => `t${index}: tx(hash: "${id}") { ${TX_FIELDS} }`), "pair: lastBlockPair { json }"].join(" "),
-      );
-      const finalized = finalizedHeight(data?.pair);
-      const found = ids.map((id, index) => parseTransaction(data?.[`t${index}`]));
-      found.forEach((tx, index) => {
-        if (tx && finalized !== null && tx.blockHeight <= finalized) final.set(ids[index], tx);
-      });
-      for (const item of batch) item.resolve(found[ids.indexOf(item.id)]);
-    } catch (error) {
-      for (const item of batch) item.reject(error);
-    }
-  }
-
-  /** The latest block's height and time: what contract times are counted from. */
-  async function latestBlock() {
-    const data = await query("block(height: -1) { header { height timestamp } }");
-    const header = data?.block?.header;
-    if (header?.timestamp === undefined || header?.timestamp === null || header?.height === undefined || header?.height === null)
-      throw new Error("Dusk didn't give its latest time.");
-    return Object.freeze({ height: BigInt(header.height), timestamp: BigInt(header.timestamp) });
-  }
-
-  /** A public account's balance in Lux. */
-  async function accountBalance(account) {
-    const key = String(account ?? "").trim();
-    if (!/^[1-9A-HJ-NP-Za-km-z]+$/u.test(key)) throw new Error("Dusk account is not valid base58.");
-    const response = await post(`/on/account:${key}/status`, {});
-    if (!response.ok) throw new Error(`Dusk balance query failed with HTTP ${response.status}.`);
-    const text = await response.text();
-    // The balance can exceed 2^53 Lux: read it as text.
-    const match = /"balance"\s*:\s*"?(\d+)/u.exec(text);
-    if (!match) throw new Error("The Dusk node gave no balance.");
-    return BigInt(match[1]);
+  async function transaction(hash) {
+    const id = parseTxHash(hash);
+    if (final.has(id)) return final.get(id);
+    const tx = await node.transaction(hash);
+    if (tx?.isFinal) final.set(tx.hash, tx);
+    return tx;
   }
 
   return Object.freeze({
-    accountBalance,
-    contractCall,
-    gasPrice,
+    account: node.account,
+    accountBalance: async (account) => (await node.account(account)).balance,
+    gasPrice: async () => (await networkGas()).price,
+    latestBlock: node.latestBlock,
     networkGas,
-    latestBlock,
-    query,
+    query: node.query,
+    readContract: node.readContract,
     transaction,
-    url: base,
+    url: node.url,
   });
 }

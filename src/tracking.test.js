@@ -9,9 +9,9 @@ import {
   toHex,
 } from "viem";
 
-import { WithdrawalError } from "@dusk-network/app-core/duskevm-withdrawals";
+import { WithdrawalError } from "@dusk-network/protocols/duskevm-withdrawals";
 import { networks } from "@dusk-network/networks";
-import { encodeDepositArgs, evmAddressOf } from "@dusk-network/app-core/duskevm";
+import { encodeDepositArgs, evmAddressOf } from "@dusk-network/protocols/duskevm";
 
 import { createDuskNode } from "./dusk-node.js";
 import { createScheduler, createTracking, takenByAnother } from "./tracking.js";
@@ -243,7 +243,7 @@ test("a migration is pending until Messina pays it out on Dusk", async () => {
     origin,
   });
   const tracking = createTracking({
-    archive: archive({ memos, txs: { ["ef".repeat(32)]: { blockTimestamp: 1_792_990_000, err: null } } }),
+    archive: archive({ memos, txs: { ["ef".repeat(32)]: { blockTimestamp: 1_792_990_000, err: null, gasSpent: 1, tx: { gasLimit: 2, gasPrice: 1 } } } }),
     config: cfg,
     node: node(),
     rpc: fakeRpc({
@@ -322,7 +322,7 @@ test("a migration is paid out by its own route's payout account, also where that
     ],
   };
   const tracking = createTracking({
-    archive: archive({ memos, txs: { ["ef".repeat(32)]: { blockTimestamp: 1_792_990_000, err: null } } }),
+    archive: archive({ memos, txs: { ["ef".repeat(32)]: { blockTimestamp: 1_792_990_000, err: null, gasSpent: 1, tx: { gasLimit: 2, gasPrice: 1 } } } }),
     config: shared,
     node: node(),
     rpc: fakeRpc({

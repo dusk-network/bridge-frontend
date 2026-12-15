@@ -4,12 +4,11 @@
 // asked for is what the review says. A claim: built again as it's sent, and
 // what it pays out.
 
-import { encodeBase58 } from "@dusk-network/app-core/account";
-import { formatContractId } from "@dusk-network/app-core/format";
+import { formatContractId, toHex } from "@dusk-network/primitives";
+import { isNative, readClaimPendingFor, readTransferRemote } from "@dusk-network/protocols/hyperlane";
 
-import { toHex } from "./data-driver.js";
 import { amountForUnits, formatDusk, formatToken } from "./format.js";
-import { duskRecipientHash, readTransferRemoteArgs } from "./hyperlane.js";
+import { duskRecipientHash } from "./hyperlane.js";
 import { approveRequest, claimRequest } from "./hyperlane-requests.js";
 import { networkName } from "./names.js";
 import { reviewChecks } from "./page-models.js";
@@ -55,10 +54,9 @@ export function evmReviewParts(route, { amountLux, cfg, destination, duskAccount
  * words, read back from its own bytes: where a transfer goes and its
  * Hyperlane domain, whom it pays, in full, its amount in the token and in its
  * smallest unit; a claim's account. Then its deposit. Null for a token's
- * `approve`, which the wallet reads itself, as an allowance. `reads` gives
- * the routes' data driver, which reads a claim's account back.
+ * `approve`, which the wallet reads itself, as an allowance.
  */
-export async function callDetails(request, { cfg, reads, token }) {
+export async function callDetails(request, { cfg, token }) {
   if (!request || request.fnName === "approve") return null;
   const bytes = Uint8Array.from(request.fnArgs ?? []);
   const id = formatContractId(request.contractId);
@@ -68,19 +66,21 @@ export async function callDetails(request, { cfg, reads, token }) {
     { label: "Call data", mono: true, value: await argsSummary(bytes) },
   ];
   if (request.fnName === "transfer_remote") {
-    const args = readTransferRemoteArgs(bytes);
+    const args = readTransferRemote(bytes);
+    if (!args) throw new Error("The transfer arguments could not be read.");
     const chain = args.destination === cfg.hyperlane.evm.domain ? `${networkName(cfg, cfg.hyperlane.network)}, ` : "";
     rows.push(
       { label: "Destination", value: `${chain}Hyperlane domain ${args.destination}` },
       { label: "Recipient", mono: true, value: args.recipient ?? args.recipient32, wrap: true },
-      { label: "Amount", value: `${formatToken(args.amount, token)} (${args.amount} ${token.native ? "Lux" : "units"})` },
+      { label: "Amount", value: `${formatToken(args.amount, token)} (${args.amount} ${isNative(token) ? "Lux" : "units"})` },
     );
   } else if (request.fnName === "claim_pending") rows.push({ label: "Arguments", value: "None: it pays the account that signs" });
   else if (request.fnName === "claim_pending_for") {
-    const { account } = (await reads.driver()).decodeInputFn("claim_pending_for", bytes);
-    rows.push({ label: "Account", mono: true, value: encodeBase58(Uint8Array.from(account)), wrap: true });
+    const account = readClaimPendingFor(bytes);
+    if (!account) throw new Error("The claim's account could not be read.");
+    rows.push({ label: "Account", mono: true, value: account, wrap: true });
   }
-  if (request.depositLux) rows.push({ detail: token.native ? "the amount and the bridge fee" : "the bridge fee", label: "Deposit", value: formatDusk(BigInt(request.depositLux)) });
+  if (request.depositLux) rows.push({ detail: isNative(token) ? "the amount and the bridge fee" : "the bridge fee", label: "Deposit", value: formatDusk(BigInt(request.depositLux)) });
   return rows;
 }
 

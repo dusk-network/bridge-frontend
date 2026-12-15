@@ -1,6 +1,6 @@
 // Amounts, fees and dates as the page writes them: grouped digits, DUSK as
 // the unit, and dates and Dusk fees as every Dusk app writes them
-// (@dusk-network/app-core): English words on the viewer's clock, fees rounded
+// (@dusk-network/primitives): English words on the viewer's clock, fees rounded
 // up where they're the most a step can cost.
 
 import {
@@ -10,9 +10,9 @@ import {
   formatAmount,
   formatDusk as formatShared,
   formatDuskPlain,
+  formatTime,
   groupDigits,
-} from "@dusk-network/app-core/amounts";
-import { formatTime } from "@dusk-network/app-core/format";
+} from "@dusk-network/primitives";
 
 const LUX_DECIMALS = 9;
 

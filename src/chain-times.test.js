@@ -32,7 +32,7 @@ test("a deposit's lag is DuskEVM's latest block against Dusk's own time for the 
     },
   });
   assert.equal(lag, 34);
-  assert.deepEqual(asked, ["block(height: 4698838) { header { timestamp } }"]);
+  assert.deepEqual(asked, ["query { block(height: 4698838) { header { timestamp } } }"]);
   // An answer without the block DuskEVM is on is no lag at all.
   await assert.rejects(readDepositLag({ node: { query: async () => ({}) }, rpcBatch: async () => [{ timestamp: "0x1" }, "0x"] }));
 });

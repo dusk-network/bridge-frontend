@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DuskError } from "@dusk/connect";
+import { DuskError } from "@dusk-network/connect";
 
 import { rebuilding } from "./hyperlane-review.js";
 import { SIGNER_MOVED, createReviewSession, notSent, sameSigner, sentActionPatch } from "./review-session.js";

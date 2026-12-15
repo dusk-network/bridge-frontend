@@ -91,7 +91,7 @@ test("on Hyperlane's EVM chain, every contract in its book is no recipient, whic
     delete globalThis.__DUSK_BRIDGE_CONFIG__;
   }
   // DUSK alone runs: EURd's and USDd's Sepolia tokens, and the Mailbox, are still Hyperlane's contracts.
-  const running = cfg.hyperlane.tokens.map((token) => token.evm.token.toLowerCase());
+  const running = cfg.hyperlane.tokens.map((token) => token.evmToken.toLowerCase());
   const others = cfg.hyperlane.evmContracts.filter((address) => !running.includes(address.toLowerCase()));
   assert.equal(others.length, 3);
   const contracts = evmBridgeContracts(cfg, cfg.hyperlane.network);

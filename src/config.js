@@ -4,10 +4,9 @@
 // route stays on that network's counterparts. Values can be overridden from
 // Vite env at build time or from `window.__DUSK_BRIDGE_CONFIG__` at runtime.
 
-import { networks, routes } from "@dusk-network/networks";
-import { evmAddressOf } from "@dusk-network/app-core/duskevm";
-
-import { hyperlaneConfig } from "./hyperlane.js";
+import { compileDeployment, networks, routes } from "@dusk-network/networks";
+import { isEvmAddress, parseContractId, parseServiceUrl } from "@dusk-network/primitives";
+import { sepolia } from "viem/chains";
 
 const env = import.meta.env ?? {};
 
@@ -30,12 +29,7 @@ const positiveInteger = (name, fallback) => {
  * How long a route usually takes on this network, in seconds, or null where
  * it isn't known: empty keeps the network file's value, `none` clears it.
  */
-const seconds = (name, fallback = null) => {
-  const raw = value(name).toLowerCase();
-  if (raw === NONE) return null;
-  const parsed = Number(raw);
-  return raw !== "" && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : (fallback ?? null);
-};
+const seconds = (name) => value(name).toLowerCase() === NONE ? null : positiveInteger(name);
 
 const list = (name, fallback) =>
   value(name, fallback.join(","))
@@ -43,29 +37,9 @@ const list = (name, fallback) =>
     .map((item) => item.trim().toLowerCase())
     .filter((item) => item && item !== NONE);
 
-const contractId = (name, fallback = "") =>
-  value(name, fallback).replace(/^0x/iu, "").toLowerCase();
-
-const isContractId = (id) => /^[0-9a-f]{64}$/u.test(id);
-
-/**
- * DuskEVM's OP-stack predeploys, as its network's file lists them: the same
- * addresses on every DuskEVM.
- */
-export const DUSKEVM_PREDEPLOYS = networks.testnet.duskEvm.predeploys;
-
-/** A DuskEVM contract's data driver, from `public/drivers`, as the network's file pins it. */
-const bundledDriver = ({ file, sha256 }) => Object.freeze({ sha256, url: `/drivers/${file}` });
-
 const url = (name, fallback = "") => {
   const raw = value(name, fallback);
   return /^https?:\/\//iu.test(raw) ? raw : "";
-};
-
-/** A Dusk account where one is known; `none` clears the network file's. */
-const account = (name, fallback = "") => {
-  const raw = value(name, fallback);
-  return raw.toLowerCase() === NONE ? "" : raw;
 };
 
 /** The chains whose DUSK migrates to Dusk, in the order the card lists them. */
@@ -73,124 +47,156 @@ const CHAIN_ORDER = Object.freeze(["ethereum", "bsc"]);
 
 const ENV_PREFIX = Object.freeze({ bsc: "BSC", ethereum: "ETHEREUM" });
 
-/** An EVM chain a route reaches, from the network's file, with the deployment's overrides. */
+// A keyed RPC can include a query, and its trailing slash may matter. Keep
+// its exact URL for the transport, even when it isn't a service base URL.
+const endpoint = (name) => parseServiceUrl(value(name)) ?? undefined;
+const evmContract = (name) => {
+  const address = value(name);
+  return isEvmAddress(address) ? address : undefined;
+};
+
+function deployment(profile) {
+  const base = networks[profile];
+  const serviceNetwork = value("VITE_SERVICE_NETWORK", base.routes.services[0]?.chain).toLowerCase();
+  const paused = value("VITE_PAUSED_ROUTES") ? list("VITE_PAUSED_ROUTES", []) : null;
+  const state = (id) => (paused ? { running: !paused.includes(id) } : {});
+  const changes = {};
+  const chains = {};
+  for (const id of Object.keys(base.routes.chains)) {
+    const prefix = `VITE_${ENV_PREFIX[id]}`;
+    chains[id] = {
+      explorerUrl: endpoint(`${prefix}_EXPLORER_URL`),
+      rpcUrl: endpoint(`${prefix}_RPC_URL`),
+      token: evmContract(`${prefix}_TOKEN_CONTRACT`),
+    };
+  }
+  for (const route of base.routes.migrations) {
+    const prefix = `VITE_${ENV_PREFIX[route.chain]}`;
+    const payer = value(`${prefix}_PAYOUT_ACCOUNT`, value("VITE_MIGRATION_PAYOUT_ACCOUNT"));
+    changes[route.id] = {
+      ...state(route.id),
+      contract: evmContract(`${prefix}_MIGRATION_CONTRACT`),
+      payoutAccount: payer.toLowerCase() === NONE ? null : payer || undefined,
+      typicalSeconds: seconds(`${prefix}_MIGRATION_SECONDS`),
+    };
+  }
+  for (const route of base.routes.services) {
+    changes[route.id] = state(route.id);
+    if (serviceNetwork !== route.chain) continue;
+    Object.assign(changes[route.id], {
+      account: value("VITE_SERVICE_BRIDGE_ACCOUNT") || undefined,
+      feeLux: positiveInteger("VITE_SERVICE_BRIDGE_FEE_LUX"),
+      typicalSeconds: seconds("VITE_SERVICE_BRIDGE_DELAY_SECONDS"),
+    });
+  }
+  for (const route of base.routes.duskEvm) {
+    changes[route.id] = state(route.id);
+    if (route.direction === "deposit") changes[route.id].typicalSeconds = seconds("VITE_DUSKEVM_DEPOSIT_SECONDS");
+  }
+
+  const multicall = value("VITE_DUSK_MULTICALL_CONTRACT_ID");
+  const overrides = {
+    apps: { explorer: endpoint("VITE_DUSK_EXPLORER_URL") },
+    chains,
+    contracts: { multicall: multicall ? parseContractId(multicall) : undefined },
+    routes: changes,
+    urls: { node: value("VITE_DUSK_NODE_URL") || undefined },
+  };
+  if (base.duskEvm) {
+    const contracts = {};
+    for (const key of ["l1_standard_bridge", "optimism_portal", "dispute_game_factory", "anchor_state_registry"]) {
+      const raw = value(`VITE_DUSKEVM_${key.toUpperCase()}_CONTRACT_ID`);
+      if (raw) contracts[key] = parseContractId(raw) ?? (key === "anchor_state_registry" ? null : undefined);
+    }
+    overrides.duskEvm = {
+      contracts,
+      explorerUrl: endpoint("VITE_DUSKEVM_EXPLORER_URL"),
+      l1AdapterUrl: endpoint("VITE_DUSKEVM_L1_BRIDGE_RPC_URL"),
+      rpcUrl: endpoint("VITE_DUSKEVM_RPC_URL"),
+    };
+  }
+  if (paused || value("VITE_HYPERLANE_TOKENS")) {
+    const book = compileDeployment(profile).hyperlane;
+    if (book) {
+      const symbols = book.tokens.map((token) => token.symbol.toLowerCase());
+      overrides.hyperlane = { tokens: list("VITE_HYPERLANE_TOKENS", symbols).filter((symbol) => symbols.includes(symbol)) };
+      for (const token of book.tokens) {
+        for (const { id } of Object.values(token.routes)) changes[id] = state(id);
+      }
+    }
+  }
+  const network = compileDeployment(profile, overrides);
+  const hyperlane = network.hyperlane?.tokens.flatMap((token) => Object.values(token.routes)) ?? [];
+  const pausedRoutes = paused ?? [...routes(network), ...hyperlane].filter((route) => !route.running).map((route) => route.id);
+  return { network, pausedRoutes: Object.freeze(pausedRoutes), serviceNetwork };
+}
+
 function evmNetwork(net, id) {
-  const prefix = ENV_PREFIX[id];
+  const prefix = `VITE_${ENV_PREFIX[id]}`;
   const chain = net.routes.chains[id];
   const migration = net.routes.migrations.find((route) => route.chain === id);
-  const network = {
-    chainId: positiveInteger(`VITE_${prefix}_CHAIN_ID`, chain.chainId),
-    // The chain's one name: what wallets list, and what the page says (names.js).
-    chainName: value(`VITE_${prefix}_CHAIN_NAME`, chain.name),
+  const rpcUrl = url(`${prefix}_RPC_URL`, chain.rpcUrl);
+  const tokenContract = value(`${prefix}_TOKEN_CONTRACT`, chain.token);
+  return Object.freeze({
+    chainId: positiveInteger(`${prefix}_CHAIN_ID`, chain.chainId),
+    chainName: value(`${prefix}_CHAIN_NAME`, chain.name),
+    configured: Boolean(rpcUrl && isEvmAddress(tokenContract)),
     currency: chain.currency,
-    explorerUrl: value(`VITE_${prefix}_EXPLORER_URL`, chain.explorerUrl),
+    explorerUrl: url(`${prefix}_EXPLORER_URL`, chain.explorerUrl),
     id,
-    migrationContract: value(`VITE_${prefix}_MIGRATION_CONTRACT`, migration?.contract),
-    migrationSeconds: seconds(`VITE_${prefix}_MIGRATION_SECONDS`, migration?.typicalSeconds),
-    // The Dusk account this chain's migrations are paid from, where it's
-    // known: only its transfers then count as payouts.
-    payoutAccount: account(`VITE_${prefix}_PAYOUT_ACCOUNT`, value("VITE_MIGRATION_PAYOUT_ACCOUNT", migration?.payoutAccount)),
-    rpcUrl: value(`VITE_${prefix}_RPC_URL`, chain.rpcUrl),
-    tokenContract: value(`VITE_${prefix}_TOKEN_CONTRACT`, chain.token),
-  };
-  network.configured = Boolean(
-    network.chainId && network.chainName && network.rpcUrl && /^0x[0-9a-f]{40}$/iu.test(network.tokenContract),
-  );
-  return Object.freeze(network);
+    migrationContract: value(`${prefix}_MIGRATION_CONTRACT`, migration?.contract),
+    migrationSeconds: migration?.typicalSeconds ?? null,
+    payoutAccount: migration?.payoutAccount ?? "",
+    rpcUrl,
+    tokenContract,
+  });
 }
 
 function duskEvmConfig(net) {
   const evm = net.duskEvm;
-  const contracts = evm?.contracts ?? {};
-  const deposit = net.routes.duskEvm.find((route) => route.direction === "deposit");
-  const rpcUrl = value("VITE_DUSKEVM_RPC_URL", evm?.rpcUrl);
-  // Optional: without it, a proof goes against the newest game covering the
-  // withdrawal, not one that has already resolved. `none` leaves it out.
-  const registry = contractId("VITE_DUSKEVM_ANCHOR_STATE_REGISTRY_CONTRACT_ID", contracts.anchor_state_registry?.contractId);
-  const driver = (name, key) =>
-    Object.freeze({
-      sha256: value(`VITE_DUSKEVM_${name}_DATA_DRIVER_SHA256`, evm?.drivers[key].sha256).toLowerCase(),
-      url: value(`VITE_DUSKEVM_${name}_DATA_DRIVER_URL`, evm ? bundledDriver(evm.drivers[key]).url : ""),
-    });
-  const duskEvm = {
-    anchorStateRegistryContractId: isContractId(registry) ? registry : "",
+  const portal = evm?.drivers.optimismPortal;
+  const missing = [];
+  function required(key) {
+    const name = `VITE_DUSKEVM_${key.toUpperCase()}_CONTRACT_ID`;
+    const id = parseContractId(value(name, evm?.contracts[key]?.contractId));
+    if (!id) missing.push(name);
+    return id ?? "";
+  }
+  function rpc(name, fallback) {
+    const raw = url(name, fallback);
+    if (!raw) missing.push(name);
+    return raw;
+  }
+  const chainId = positiveInteger("VITE_DUSKEVM_CHAIN_ID", evm?.chainId ?? 0);
+  if (!chainId) missing.push("VITE_DUSKEVM_CHAIN_ID");
+  return Object.freeze({
+    anchorStateRegistryContractId: evm?.contracts.anchor_state_registry?.contractId ?? "",
     bridgeGameSearchDepth: positiveInteger("VITE_DUSKEVM_BRIDGE_GAME_SEARCH_DEPTH", 64),
-    chainId: positiveInteger("VITE_DUSKEVM_CHAIN_ID", evm?.chainId ?? 0),
-    depositSeconds: seconds("VITE_DUSKEVM_DEPOSIT_SECONDS", deposit?.typicalSeconds),
-    disputeGameFactoryContractId: contractId("VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID", contracts.dispute_game_factory?.contractId),
-    disputeGameFactoryDriver: driver("DISPUTE_GAME_FACTORY", "disputeGameFactory"),
-    explorerUrl: value("VITE_DUSKEVM_EXPLORER_URL", evm?.explorerUrl),
-    // The DuskEVM adapter's view of Dusk, as the network's file names it.
-    l1BridgeRpcUrl: value("VITE_DUSKEVM_L1_BRIDGE_RPC_URL", evm?.l1AdapterUrl),
-    l1StandardBridgeContractId: contractId("VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID", contracts.l1_standard_bridge?.contractId),
-    // The chain name wallets list; the page itself says "DuskEVM".
+    chainId,
+    depositSeconds: net.routes.duskEvm.find((route) => route.direction === "deposit")?.typicalSeconds ?? null,
+    disputeGameFactoryContractId: required("dispute_game_factory"),
+    explorerUrl: rpc("VITE_DUSKEVM_EXPLORER_URL", evm?.explorerUrl),
+    l1BridgeRpcUrl: rpc("VITE_DUSKEVM_L1_BRIDGE_RPC_URL", evm?.l1AdapterUrl),
+    l1StandardBridgeContractId: required("l1_standard_bridge"),
     name: value("VITE_DUSKEVM_NAME", evm?.name ?? "DuskEVM"),
-    optimismPortalContractId: contractId("VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID", contracts.optimism_portal?.contractId),
-    optimismPortalDriver: driver("OPTIMISM_PORTAL", "optimismPortal"),
-    predeploys: evm?.predeploys ?? DUSKEVM_PREDEPLOYS,
-    rpcUrl,
-  };
-  const missing = [
-    ["VITE_DUSKEVM_L1_STANDARD_BRIDGE_CONTRACT_ID", isContractId(duskEvm.l1StandardBridgeContractId)],
-    ["VITE_DUSKEVM_OPTIMISM_PORTAL_CONTRACT_ID", isContractId(duskEvm.optimismPortalContractId)],
-    ["VITE_DUSKEVM_DISPUTE_GAME_FACTORY_CONTRACT_ID", isContractId(duskEvm.disputeGameFactoryContractId)],
-    ["VITE_DUSKEVM_CHAIN_ID", duskEvm.chainId > 0],
-    ["VITE_DUSKEVM_RPC_URL", /^https?:\/\//iu.test(duskEvm.rpcUrl)],
-    ["VITE_DUSKEVM_EXPLORER_URL", /^https?:\/\//iu.test(duskEvm.explorerUrl)],
-    ["VITE_DUSKEVM_L1_BRIDGE_RPC_URL", /^https?:\/\//iu.test(duskEvm.l1BridgeRpcUrl)],
-  ]
-    .filter(([, ok]) => !ok)
-    .map(([name]) => name);
-  duskEvm.missing = Object.freeze(missing);
-  // Only where the network's file has DuskEVM's routes, and everything is set.
-  duskEvm.enabled = net.routes.duskEvm.length > 0 && missing.length === 0;
-  return Object.freeze(duskEvm);
+    optimismPortalContractId: required("optimism_portal"),
+    optimismPortalDriver: Object.freeze({
+      sha256: value("VITE_DUSKEVM_OPTIMISM_PORTAL_DATA_DRIVER_SHA256", portal?.sha256).toLowerCase(),
+      url: value("VITE_DUSKEVM_OPTIMISM_PORTAL_DATA_DRIVER_URL", portal ? `/drivers/${portal.file}` : ""),
+    }),
+    predeploys: evm?.predeploys ?? networks.testnet.duskEvm.predeploys,
+    rpcUrl: rpc("VITE_DUSKEVM_RPC_URL", evm?.rpcUrl),
+    missing: Object.freeze(missing),
+    enabled: net.routes.duskEvm.length > 0 && missing.length === 0,
+  });
 }
 
-/**
- * The network's file with this deployment's DuskEVM bridge, Portal, dispute
- * game factory and anchor state registry in place of its own where they
- * differ, so the bridge's calls and withdrawals are read on the contracts
- * this page sends them to. A registry left out (`none`) is left out here too.
- */
-function withDuskEvmContracts(net, duskEvm) {
-  const contracts = net.duskEvm?.contracts ?? {};
-  const own = {
-    anchor_state_registry: duskEvm.anchorStateRegistryContractId,
-    dispute_game_factory: duskEvm.disputeGameFactoryContractId,
-    l1_standard_bridge: duskEvm.l1StandardBridgeContractId,
-    optimism_portal: duskEvm.optimismPortalContractId,
-  };
-  const set = Object.entries(own).filter(([name, id]) => isContractId(id) && id !== contracts[name]?.contractId);
-  const dropRegistry = !duskEvm.anchorStateRegistryContractId && Object.hasOwn(contracts, "anchor_state_registry");
-  if (!net.duskEvm || (!set.length && !dropRegistry)) return net;
-  const { anchor_state_registry: _registry, ...kept } = contracts;
-  const replaced = Object.fromEntries(set.map(([name, contractId]) => [name, { contractId, evmAddress: evmAddressOf(contractId) }]));
-  return { ...net, duskEvm: { ...net.duskEvm, contracts: { ...(dropRegistry ? kept : contracts), ...replaced } } };
-}
-
-/**
- * The network's file with this deployment's bridge account, fee and time,
- * its chains' tokens, migration contracts and the accounts that pay
- * migrations out in place of its own where they differ, so a payout is
- * looked for where this page's transfers are paid from, and what a migration
- * paid is read on the contract it went to.
- */
-function withDeploymentRoutes(net, { evmNetworks, service }) {
-  const { chains, migrations, services } = net.routes;
-  const routes = {
-    ...net.routes,
-    chains: Object.fromEntries(Object.entries(chains).map(([id, chain]) => [id, evmNetworks[id] ? { ...chain, token: evmNetworks[id].tokenContract } : chain])),
-    migrations: migrations.map((route) =>
-      evmNetworks[route.chain]
-        ? { ...route, contract: evmNetworks[route.chain].migrationContract || route.contract, payoutAccount: evmNetworks[route.chain].payoutAccount || null }
-        : route,
-    ),
-    services: services.map((route) =>
-      route.chain === service?.network ? { ...route, account: service.account, feeLux: String(service.feeLux), typicalSeconds: service.delaySeconds } : route,
-    ),
-  };
-  return JSON.stringify(routes) === JSON.stringify(net.routes) ? net : { ...net, routes };
+function hyperlaneConfig(book, evmNetworks) {
+  const network = book && evmNetworks[book.chain];
+  if (!network?.configured || network.chainId !== book.evm.domain || network.chainId !== sepolia.id)
+    return Object.freeze({ enabled: false, tokens: Object.freeze([]) });
+  const { driver: _driver, ...rest } = book;
+  return Object.freeze({ ...rest, chain: sepolia, enabled: book.tokens.length > 0, network: network.id });
 }
 
 function webWalletConnectUrl(profile, wallet) {
@@ -208,12 +214,12 @@ function webWalletConnectUrl(profile, wallet) {
 export function loadConfig() {
   const requested = value("VITE_BRIDGE_PROFILE", "mainnet").toLowerCase();
   const profile = requested === "testnet" ? "testnet" : "mainnet";
-  const net = networks[profile];
+  const { network: net, pausedRoutes, serviceNetwork } = deployment(profile);
 
   const dusk = Object.freeze({
     chainId: value("VITE_DUSK_CHAIN_ID", `dusk:${net.chainId}`),
-    explorerUrl: value("VITE_DUSK_EXPLORER_URL", net.apps.explorer),
-    nodeUrl: value("VITE_DUSK_NODE_URL", net.urls.node),
+    explorerUrl: url("VITE_DUSK_EXPLORER_URL", net.apps.explorer),
+    nodeUrl: net.urls.node,
     webWalletAllowLocalHttp: value("VITE_DUSK_WEB_WALLET_ALLOW_LOCAL_HTTP").toLowerCase() === "true",
     webWalletConnectUrl: webWalletConnectUrl(profile, net.apps.wallet),
   });
@@ -227,29 +233,22 @@ export function loadConfig() {
   const migrating = net.routes.migrations.map((route) => route.chain);
   const migrations = Object.freeze(
     list("VITE_MIGRATION_NETWORKS", CHAIN_ORDER.filter((id) => migrating.includes(id))).filter(
-      (id) => migrating.includes(id) && usable(id) && /^0x[0-9a-f]{40}$/iu.test(evmNetworks[id].migrationContract),
+      (id) => migrating.includes(id) && usable(id) && isEvmAddress(evmNetworks[id].migrationContract),
     ),
   );
   const offered = net.routes.services[0] ?? null;
-  const serviceNetwork = value("VITE_SERVICE_NETWORK", offered?.chain).toLowerCase();
   const service =
     offered && serviceNetwork === offered.chain && usable(serviceNetwork)
       ? Object.freeze({
-          account: value("VITE_SERVICE_BRIDGE_ACCOUNT", offered.account),
-          delaySeconds: seconds("VITE_SERVICE_BRIDGE_DELAY_SECONDS", offered.typicalSeconds),
-          feeLux: BigInt(positiveInteger("VITE_SERVICE_BRIDGE_FEE_LUX", Number(offered.feeLux))),
+          account: offered.account,
+          delaySeconds: offered.typicalSeconds,
+          feeLux: BigInt(offered.feeLux),
           network: serviceNetwork,
           // The address the route pays out from, where the network's file knows it.
           payoutAddress: offered.payoutAddress ?? "",
         })
       : null;
 
-  const multicallId = contractId("VITE_DUSK_MULTICALL_CONTRACT_ID", net.contracts.multicall ?? "");
-  const duskEvm = duskEvmConfig(net);
-  // Hyperlane's routes, from this network's deployment record: the tokens
-  // listed, by symbol, or all of them; `none` runs none.
-  const hyperlaneTokens = value("VITE_HYPERLANE_TOKENS");
-  const hyperlane = hyperlaneConfig(profile, { evmNetworks, wanted: hyperlaneTokens ? list("VITE_HYPERLANE_TOKENS", []) : null });
   // The Terms of use and Privacy policy the network's file links, as on the explorer.
   const { privacyUrl, termsUrl } = net.operator;
 
@@ -275,18 +274,14 @@ export function loadConfig() {
       terms: url("VITE_TERMS_URL", termsUrl),
     }),
     dusk,
-    duskEvm,
+    duskEvm: duskEvmConfig(net),
     evmNetworks,
     gasLimitUpper: BigInt(positiveInteger("VITE_GAS_LIMIT_UPPER", 1_000_000_000)),
-    hyperlane,
+    hyperlane: hyperlaneConfig(net.hyperlane, evmNetworks),
     migrations,
-    multicall: Object.freeze({ contractId: isContractId(multicallId) ? multicallId : "" }),
-    // The network's file, for its routes and labels, with this deployment's
-    // DuskEVM contracts, bridge accounts and tokens.
-    network: withDeploymentRoutes(withDuskEvmContracts(net, duskEvm), { evmNetworks, service }),
-    // Routes shown but not running now, by route ID: those the network's
-    // file says aren't running, unless set; `none` runs them all.
-    pausedRoutes: Object.freeze(list("VITE_PAUSED_ROUTES", routes(net).filter((route) => !route.running).map((route) => route.id))),
+    multicall: Object.freeze({ contractId: net.contracts.multicall ?? "" }),
+    network: net,
+    pausedRoutes,
     profile,
     reown: Object.freeze({ projectId: value("VITE_REOWN_PROJECT_ID") }),
     service,

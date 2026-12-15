@@ -1,18 +1,18 @@
 // My transfers: what the connected accounts did through the bridge, read from
 // the networks so the list is the same on any device. The Dusk account's
 // archive history gives its deposits, its transfers to the bridge account and
-// the payouts of its migrations (@dusk-network/app-core/bridge); DuskEVM's
+// the payouts of its migrations (@dusk-network/protocols/bridge); DuskEVM's
 // bridge events give the EVM address's withdrawals, and the archive's memo
 // index the transfers from Dusk that pay it, from any account. Each source is
 // synced a bounded number of requests per visit and kept here per network and
 // account; a transfer found twice, or found and also sent from this browser,
 // is one entry.
 
-import { migrationPayoutOf, serviceTransferOf } from "@dusk-network/app-core/bridge";
-import { syncWithdrawals } from "@dusk-network/app-core/duskevm-withdrawals";
-import { DETAILS_BATCH, StaleHistoryError, createHistory, fetchTxDetails, parseHistoryEntry } from "@dusk-network/app-core/history";
+import { migrationPayoutOf, serviceTransferOf } from "@dusk-network/protocols/bridge";
+import { syncWithdrawals } from "@dusk-network/protocols/duskevm-withdrawals";
+import { DETAILS_BATCH, StaleHistoryError, createHistory, fetchTxDetails, parseHistoryEntry } from "@dusk-network/protocols/history";
 import { routes } from "@dusk-network/networks";
-import { formatEvmAddress } from "@dusk-network/app-core/format";
+import { formatEvmAddress } from "@dusk-network/primitives";
 
 import { entryId } from "./activity.js";
 import { WEI_PER_LUX } from "./format.js";
@@ -51,7 +51,7 @@ export function saveState(key, state, storage = defaultStorage()) {
 }
 
 // ---------------------------------------------------------------------------
-// The Dusk account's history (@dusk-network/app-core/history), kept as one
+// The Dusk account's history (@dusk-network/protocols/history), kept as one
 // JSON per network and account: its sync state, and of its entries only the
 // bridge's, as records:
 // - `{ kind: "deposit", hash, amountLux, destination }`, into DuskEVM
@@ -284,7 +284,7 @@ export function entryFromWithdrawal(record, address) {
  * Finds the connected accounts' transfers.
  *
  * @param {object} deps
- * @param {object} deps.archive the Dusk node's archive (@dusk-network/app-core/history)
+ * @param {object} deps.archive the Dusk node's archive (@dusk-network/protocols/history)
  * @param {object} deps.cfg
  * @param {(network: string, method: string, params: unknown[]) => Promise<any>} deps.rpc
  * @param {Storage} [deps.storage]

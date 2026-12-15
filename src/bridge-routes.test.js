@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { networks, routes as networkRoutes } from "@dusk-network/networks";
+import { routes as networkRoutes } from "@dusk-network/networks";
 
-import { buildRoutes, deployedNetwork } from "./bridge-routes.js";
+import { buildRoutes } from "./bridge-routes.js";
 import { DUSKEVM } from "./test-helpers/kit.js";
 import { profile } from "./test-helpers/profiles.js";
 
@@ -48,10 +48,10 @@ test("routes can be selected by their stable identifier", () => {
 });
 
 test("the network's routes run as this deployment says, for what's read about them", () => {
-  const all = networkRoutes(deployedNetwork({ network: networks.testnet, pausedRoutes: [] }));
+  const all = networkRoutes(profile("testnet").network);
   assert.ok(all.length > 0 && all.every((route) => route.running));
   const [first] = all;
-  const stopped = networkRoutes(deployedNetwork({ network: networks.testnet, pausedRoutes: [first.id] }));
+  const stopped = networkRoutes(profile("testnet", { VITE_PAUSED_ROUTES: first.id }).network);
   assert.equal(stopped.find((route) => route.id === first.id).running, false);
   assert.ok(stopped.filter((route) => route.id !== first.id).every((route) => route.running));
 });
