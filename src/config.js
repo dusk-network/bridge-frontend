@@ -135,18 +135,19 @@ function evmNetwork(net, id) {
   const prefix = `VITE_${ENV_PREFIX[id]}`;
   const chain = net.routes.chains[id];
   const migration = net.routes.migrations.find((route) => route.chain === id);
+  const rpcUrl = url(`${prefix}_RPC_URL`, chain.rpcUrl);
   const tokenContract = value(`${prefix}_TOKEN_CONTRACT`, chain.token);
   return Object.freeze({
     chainId: positiveInteger(`${prefix}_CHAIN_ID`, chain.chainId),
     chainName: value(`${prefix}_CHAIN_NAME`, chain.name),
-    configured: isEvmAddress(tokenContract),
+    configured: Boolean(rpcUrl && isEvmAddress(tokenContract)),
     currency: chain.currency,
-    explorerUrl: value(`${prefix}_EXPLORER_URL`, chain.explorerUrl),
+    explorerUrl: url(`${prefix}_EXPLORER_URL`, chain.explorerUrl),
     id,
     migrationContract: value(`${prefix}_MIGRATION_CONTRACT`, migration?.contract),
     migrationSeconds: migration?.typicalSeconds ?? null,
     payoutAccount: migration?.payoutAccount ?? "",
-    rpcUrl: value(`${prefix}_RPC_URL`, chain.rpcUrl),
+    rpcUrl,
     tokenContract,
   });
 }
@@ -194,7 +195,8 @@ function hyperlaneConfig(book, evmNetworks) {
   const network = book && evmNetworks[book.chain];
   if (!network?.configured || network.chainId !== book.evm.domain || network.chainId !== sepolia.id)
     return Object.freeze({ enabled: false, tokens: Object.freeze([]) });
-  return Object.freeze({ ...book, chain: sepolia, enabled: book.tokens.length > 0, network: network.id });
+  const { driver: _driver, ...rest } = book;
+  return Object.freeze({ ...rest, chain: sepolia, enabled: book.tokens.length > 0, network: network.id });
 }
 
 function webWalletConnectUrl(profile, wallet) {
@@ -216,7 +218,7 @@ export function loadConfig() {
 
   const dusk = Object.freeze({
     chainId: value("VITE_DUSK_CHAIN_ID", `dusk:${net.chainId}`),
-    explorerUrl: value("VITE_DUSK_EXPLORER_URL", net.apps.explorer),
+    explorerUrl: url("VITE_DUSK_EXPLORER_URL", net.apps.explorer),
     nodeUrl: net.urls.node,
     webWalletAllowLocalHttp: value("VITE_DUSK_WEB_WALLET_ALLOW_LOCAL_HTTP").toLowerCase() === "true",
     webWalletConnectUrl: webWalletConnectUrl(profile, net.apps.wallet),

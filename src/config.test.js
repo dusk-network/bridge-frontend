@@ -189,6 +189,20 @@ test("bad contract overrides disable the affected routes without selecting a def
   assert.deepEqual(routes.map(({ id }) => id), ["dusk-to-bsc"]);
 });
 
+test("bad explorer and EVM RPC overrides are rejected and Hyperlane omits unused driver metadata", () => {
+  const { cfg } = withConfig({
+    VITE_BRIDGE_PROFILE: "testnet",
+    VITE_BSC_EXPLORER_URL: "javascript:alert(1)",
+    VITE_BSC_RPC_URL: "javascript:alert(1)",
+    VITE_DUSK_EXPLORER_URL: "javascript:alert(1)",
+  });
+  assert.equal(cfg.dusk.explorerUrl, "");
+  assert.equal(cfg.evmNetworks.bsc.explorerUrl, "");
+  assert.equal(cfg.evmNetworks.bsc.rpcUrl, "");
+  assert.equal(cfg.evmNetworks.bsc.configured, false);
+  assert.equal("driver" in cfg.hyperlane, false);
+});
+
 test("the gas bound, fee and multicall come from config", () => {
   const { cfg } = withConfig({
     VITE_BRIDGE_PROFILE: "testnet",
