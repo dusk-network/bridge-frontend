@@ -136,7 +136,7 @@ export async function indexedServicePayout({ archive, cfg, entry, index, netLux,
   for (const raw of found) {
     const sender = raw?.events?.find((event) => event?.topic === "moonlight" && typeof event.data?.sender === "string")?.data.sender;
     const facts = sender ? serviceTransferOf(parseHistoryEntry(sender, raw), cfg.network) : null;
-    if (!facts || facts.route !== "dusk-to-bsc" || facts.to.toLowerCase() !== to || facts.sent - service.feeLux !== netLux) continue;
+    if (!facts || facts.route !== "dusk-to-bsc" || facts.to?.toLowerCase() !== to || facts.sent - service.feeLux !== netLux) continue;
     const hash = facts.hash.toLowerCase();
     if (!peers.has(hash)) peers.set(hash, { hash, at: null });
   }

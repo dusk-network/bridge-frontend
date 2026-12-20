@@ -75,14 +75,15 @@ async function status(db, network, list) {
 }
 
 const integer = (s) => /^\d+$/.test(s) && Number.isSafeInteger(Number(s));
-const ALLOWED_PARAMS = Object.freeze({
-  status: new Set(),
-  history: new Set(["address", "beforeBlock", "beforeChain", "beforeLogIndex", "chain", "kind", "limit"]),
-  events: new Set(["beforeBlock", "beforeChain", "beforeLogIndex", "kind", "limit", "stream"]),
-});
+const ALLOWED_PARAMS = new Map([
+  ["status", new Set()],
+  ["history", new Set(["address", "beforeBlock", "beforeChain", "beforeLogIndex", "chain", "kind", "limit"])],
+  ["events", new Set(["beforeBlock", "beforeChain", "beforeLogIndex", "kind", "limit", "stream"])],
+]);
 
 function parseQuery(path, list, params) {
-  const allowed = ALLOWED_PARAMS[path];
+  const allowed = ALLOWED_PARAMS.get(path);
+  if (!allowed) return null;
   const seen = new Set();
   for (const [name] of params) {
     if (!allowed.has(name) || seen.has(name)) return null;
@@ -153,7 +154,7 @@ async function events(db, network, list, parsed) {
 async function api(url, env, ctx) {
   if (!env?.BRIDGE_DB) return json({ error: "Bridge index is not configured" }, 503);
   const path = url.pathname.slice("/api/bridge/".length);
-  if (!ALLOWED_PARAMS[path]) return json({ error: "Not found" }, 404);
+  if (!ALLOWED_PARAMS.has(path)) return json({ error: "Not found" }, 404);
   const list = streams(env);
   const parsed = parseQuery(path, list, url.searchParams);
   if (!parsed) return json({ error: "Invalid parameters" }, 400);

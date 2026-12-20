@@ -166,17 +166,21 @@ test("mainnet lagging RPC head preserves imported history instead of wiping", as
 
 test("shared timestamp budget exhaustion defers subsequent streams without poisoning last_error", async (t) => {
   const f = fixture(t);
-  // Seed both streams with existing clean checkpoints so both have work to scan.
+  t.mock.method(Date, "now", () => 0);
   f.head = 200;
+  // Pre-seed stream 2 at finalized_to=10 so its first window starts at lo=11;
+  // stream 1 consumes all 8 timestamp lookups on blocks 20..27, leaving stream 2
+  // with a log right at lo=11 (hi=10 < lo=11) -> Timestamp budget exhausted.
+  f.db.exec(`INSERT INTO checkpoints VALUES(745745,'bsc-migrations',0,18,10,'${hash(10)}',100,NULL);
+    INSERT INTO scan_bounds VALUES(745745,'bsc-migrations',18,100);`);
   f.logs = [
-    ...Array.from({ length: 10 }, (_, i) => log(f.list[0], 110 + i)),
-    ...Array.from({ length: 10 }, (_, i) => log(f.list[1], 130 + i)),
+    ...Array.from({ length: 8 }, (_, i) => log(f.list[0], 20 + i)),
+    log(f.list[1], 11),
   ];
   await f.sync();
-  for (const s of f.list) {
-    const cp = f.cp(s);
-    assert.equal(cp?.last_error ?? null, null, `${s.name} must not record an error when deferred by shared budget`);
-  }
+  assert.equal(f.cp(f.list[0]).last_error, null);
+  assert.equal(f.cp(f.list[1]).last_error, null);
+  assert.equal(f.cp(f.list[1]).finalized_to, 10);
 });
 
 test("payout stream heals missing scan_bounds.start_time after import", async (t) => {

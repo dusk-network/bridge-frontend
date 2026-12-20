@@ -169,6 +169,13 @@ test("canonical cache keys coalesce equivalent history queries and status expose
   // Junk params are rejected before cache or D1.
   assert.equal((await call(`history?address=${party}&rand=123`)).status, 400);
   assert.equal(puts, 1);
+  // Inherited Object.prototype names are 404, never aliased to /events or cached.
+  for (const proto of ["constructor", "toString", "__proto__", "constructor?x=1"]) {
+    const res = await call(proto);
+    assert.equal(res.status, 404, proto);
+    assertOwnAnswer(res);
+  }
+  assert.equal(puts, 1);
   const st = await (await call("status")).json();
   assert.equal(st.streams["bsc-payouts"].gapCount, 1);
   assert.equal(st.streams["bsc-payouts"].latestGapTo, 50);
