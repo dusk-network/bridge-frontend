@@ -4,19 +4,28 @@ The site works without D1. An unbound Worker returns 503 on API reads and skips
 Cron. The browser then uses the existing RPC and archive readers. A connected
 EVM address is sent to the same origin to look up its public log history.
 
-## Enable one network at a time
+## Provisioning and migrations
 
-From the repository root with Node 24 and the deploy lockfile installed, run
-`deploy/node_modules/.bin/wrangler d1 create dusk-bridge-testnet`. Copy the
-binding example in [wrangler.jsonc](../wrangler.jsonc) into that environment
-with its real name and UUID. Use a separate database for mainnet.
+Both environments are already bound in [wrangler.jsonc](../wrangler.jsonc)
+(`dusk-bridge-testnet` and `dusk-bridge-mainnet`). To set up a fresh database
+in a new environment, run `deploy/node_modules/.bin/wrangler d1 create <name>`,
+add its `BRIDGE_DB` binding in `wrangler.jsonc`, and apply migrations:
 
 ```sh
 deploy/node_modules/.bin/wrangler d1 migrations apply dusk-bridge-testnet --env testnet --remote
+deploy/node_modules/.bin/wrangler d1 migrations apply dusk-bridge-mainnet --env mainnet --remote
 ```
 
-Backfill before enabling the scheduled Worker. Choose an already finalized
-end block for **each chain** within 9,500 blocks of its tip. Use separate
+## Optional historical backfill
+
+Launching with an empty migrated database works out of the box from service
+deploy height: the first 10-minute Cron tick initializes each stream from
+`head - 3,999`, records `scan_bounds.start_time`, and indexes continuously on
+free PublicNode with no API keys.
+
+If you also want pre-launch history, choose an already finalized end block for
+**each chain** (either within 9,500 blocks of the tip before enabling Cron, or
+`startBlock - 1` to stitch history behind a live running indexer). Use separate
 ranges for ETH and BSC. The CLI accepts `--stream all` for a common range.
 For example, with `ETHERSCAN_API_KEY`, `BSC_RPC_URL`, and the block heights
 set in the shell, mainnet imports can be prepared with

@@ -16,13 +16,18 @@
   "triggers": { "crons": ["*/10 * * * *"] },
   "preview_urls": false,
   "env": {
-    // In each environment below, add its own binding after creating the DB.
-    // "d1_databases": [{ "binding": "BRIDGE_DB", "database_name": "dusk-bridge-<network>",
-    //   "database_id": "<UUID from wrangler d1 create>", "migrations_dir": "deploy/migrations" }],
     // Deployed as main is pushed (.github/workflows/deploy.yml).
     "testnet": {
       "vars": { "NETWORK": "testnet" },
       "name": "dusk-bridge-testnet",
+      "d1_databases": [
+        {
+          "binding": "BRIDGE_DB",
+          "database_name": "dusk-bridge-testnet",
+          "database_id": "94f94f6a-cfee-4a8d-9f9f-5fcf6db0e998",
+          "migrations_dir": "deploy/migrations",
+        },
+      ],
       "routes": [
         { "pattern": "bridge.testnet.dusk.network", "custom_domain": true },
       ],
@@ -32,6 +37,14 @@
     "mainnet": {
       "vars": { "NETWORK": "mainnet" },
       "name": "dusk-bridge-mainnet",
+      "d1_databases": [
+        {
+          "binding": "BRIDGE_DB",
+          "database_name": "dusk-bridge-mainnet",
+          "database_id": "fc73c488-f0e0-4ecf-a00a-63f79e3cf895",
+          "migrations_dir": "deploy/migrations",
+        },
+      ],
       "routes": [{ "pattern": "bridge.dusk.network", "custom_domain": true }],
     },
   },
