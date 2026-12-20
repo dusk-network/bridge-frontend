@@ -432,7 +432,7 @@ function titleFor(entry, route, cfg, amount) {
   const waits = !entry.pendingAction;
   if (entry.status === "completed") {
     // What arrived: DUSK on Dusk for a migration's token, and a payout less the bridge's fee.
-    const fee = route.mode === "service-transfer" && cfg.service ? BigInt(cfg.service.feeLux) : 0n;
+    const fee = !entry.payoutOnly && route.mode === "service-transfer" && cfg.service ? BigInt(cfg.service.feeLux) : 0n;
     const received = route.mode === "hyperlane" ? moved : amount === null ? "DUSK" : formatDusk(amount > fee ? amount - fee : 0n);
     return `${received} arrived on ${to}`;
   }
@@ -512,7 +512,7 @@ export function transferView(entry, { account = "", cfg, locale, name = "", now 
   const lateAfter = lateAfterSeconds(route, time);
   // What arrived, once it has, next to the word that says so, in what the route moves.
   const unit = hyperlane ? route.token.symbol : "DUSK";
-  const moved = status === "completed" && route?.mode === "service-transfer" && cfg?.service?.feeLux && amount > BigInt(cfg.service.feeLux) ? amount - BigInt(cfg.service.feeLux) : amount;
+  const moved = !entry.payoutOnly && status === "completed" && route?.mode === "service-transfer" && cfg?.service?.feeLux && amount > BigInt(cfg.service.feeLux) ? amount - BigInt(cfg.service.feeLux) : amount;
   // As a list writes it: EURd and USDd to the cent, DUSK to 4 decimals.
   const shown = amount === null ? null : hyperlane ? formatTokenShort(moved, route.token) : formatShort(moved, 9);
   const late =

@@ -13,10 +13,15 @@
   },
   // At its own address alone, never at a workers.dev one too.
   "workers_dev": false,
+  "triggers": { "crons": ["*/10 * * * *"] },
   "preview_urls": false,
   "env": {
+    // In each environment below, add its own binding after creating the DB.
+    // "d1_databases": [{ "binding": "BRIDGE_DB", "database_name": "dusk-bridge-<network>",
+    //   "database_id": "<UUID from wrangler d1 create>", "migrations_dir": "deploy/migrations" }],
     // Deployed as main is pushed (.github/workflows/deploy.yml).
     "testnet": {
+      "vars": { "NETWORK": "testnet" },
       "name": "dusk-bridge-testnet",
       "routes": [
         { "pattern": "bridge.testnet.dusk.network", "custom_domain": true },
@@ -25,6 +30,7 @@
     // Deployed from a bridge-v* tag, once the DEPLOY_MAINNET repository
     // variable is "true" (.github/workflows/deploy.yml).
     "mainnet": {
+      "vars": { "NETWORK": "mainnet" },
       "name": "dusk-bridge-mainnet",
       "routes": [{ "pattern": "bridge.dusk.network", "custom_domain": true }],
     },

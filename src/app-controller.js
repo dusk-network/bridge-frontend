@@ -299,9 +299,12 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
 
   const accounts = () => [listedDusk(), evmAccount()].filter(Boolean);
 
+  let indexedHistory = [];
   function transfersVm() {
     // A claim waiting for its transaction shows on each transfer it pays: none offers another.
-    const entries = state.activity.map((entry) => withClaimSent(entry, claimWatch.pending));
+    const linked = new Set(state.activity.map((entry) => entry.destinationHash?.toLowerCase()));
+    const history = indexedHistory.filter((entry) => !entry.payoutOnly || !linked.has(entry.hash));
+    const entries = mergeTransfers(state.activity, history).map((entry) => withClaimSent(entry, claimWatch.pending));
     return transfersModel(entries, { account: duskAccount(), accounts: accounts(), cfg, name: duskName(), owner: listedDusk(), routeOf, submitter: proofSubmitterFor(duskAccount()), timing: timing() });
   }
 
@@ -1082,14 +1085,23 @@ export function createAppController(root, { cfg = config, routes = bridgeRoutes,
       if (state.page.page === "transfers") renderMain();
     },
     read: async (who) => {
+      indexedHistory = [];
       const found = await services.discovery.discover({
         dusk: who.dusk,
         duskRequests: DISCOVERY_REQUESTS.dusk,
         evm: who.evm,
         evmRequests: DISCOVERY_REQUESTS.evm,
+        // Show the index while the archive and DuskEVM are still syncing.
+        onIndex(entries) {
+          if (partyKey(who.evm) !== partyKey(evmAccount())) return;
+          indexedHistory = entries;
+          if (state.page.page === "transfers") renderMain();
+        },
       });
       const known = new Set(state.activity.map((entry) => entry.id));
-      setActivity(saveActivity(mergeTransfers(state.activity, found.entries)));
+      // Keep the full index in memory. Destination-only payments must never
+      // enter the source transaction tracker or displace sent receipts.
+      setActivity(saveActivity(mergeTransfers(state.activity, found.entries.filter((entry) => !entry.payoutOnly))));
       // New or unfinished transfers are followed, a little apart.
       let delay = 0;
       for (const entry of state.activity)
