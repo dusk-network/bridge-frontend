@@ -8,7 +8,6 @@ import { isAccount, memoText } from "@dusk-network/primitives";
 import { CREDIT_WINDOW_MS, depositArrivals, migrationFacts, migrationPayouts, serviceArrivals } from "@dusk-network/protocols/bridge";
 import { WithdrawalError } from "@dusk-network/protocols/duskevm-withdrawals";
 import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/protocols/duskevm";
-import { observeDepositStatus } from "@dusk/evm-sdk";
 import { decodeFunctionData, toHex } from "viem";
 
 import { WEI_PER_LUX } from "./format.js";
@@ -302,6 +301,7 @@ export function createTracking(deps) {
     }
     adapterLookup = "available";
     if (!l1Hash) return null;
+    const { observeDepositStatus } = await import("@dusk/evm-sdk/bridge");
     const status = await observeDepositStatus({
       l1Client: deps.receiptClient("dusk-evm-l1"),
       l1TransactionHash: l1Hash,

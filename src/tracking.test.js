@@ -656,6 +656,28 @@ test("a deposit is followed to its DuskEVM credit through the bridge event when 
   await assert.rejects(down.refresh(entry, ROUTES.deposit), /HTTP 503/u);
 });
 
+test("a mapped deposit waits for the L1 receipt and reports its revert through the SDK", async () => {
+  let receipt;
+  const tracking = createTracking({
+    config: cfg,
+    node: node({ transaction: async () => depositTx() }),
+    rpc: fakeRpc({ "dusk-evm-l1:duskevm_getTransactionHashByDuskHash": () => EVM_HASH }),
+    receiptClient: (network) => ({
+      async getTransactionReceipt({ hash }) {
+        assert.equal(network, "dusk-evm-l1");
+        assert.equal(hash, EVM_HASH);
+        return receipt;
+      },
+    }),
+  });
+  const refresh = () => tracking.refresh({ hash: DUSK_HASH, routeId: ROUTES.deposit.id }, ROUTES.deposit);
+  assert.equal((await refresh()).status, "pending");
+  receipt = { blockNumber: 42n, status: "reverted" };
+  const result = await refresh();
+  assert.equal(result.status, "failed");
+  assert.equal(result.note, "The Dusk L1 bridge transaction failed");
+});
+
 test("a deposit waits while the adapter hasn't seen it, and fails with its Dusk transaction", async () => {
   const call = {
     contractId: BRIDGE,

@@ -1,5 +1,4 @@
-import { erc20Abi } from "@dusk/evm-sdk";
-import { createPublicClient, http, parseAbi, parseUnits } from "viem";
+import { createPublicClient, erc20Abi, http, parseAbi, parseUnits } from "viem";
 
 import { ensureEvmChain, getEvmClients, reviewedEvmAccount } from "./evm-wallet.js";
 import { WEI_PER_LUX } from "./format.js";

@@ -12,6 +12,10 @@ const DEV_HEADERS = {
 // built with (scripts/csp.js), wherever it's served.
 export default defineConfig({
   plugins: [contentSecurityPolicy()],
+  // Vite follows Reown's connector imports even with Base and Coinbase
+  // disabled. Only Safe comes from it here. Injected uses @wagmi/core and
+  // WalletConnect uses Reown's own connector.
+  resolve: { alias: [{ find: /^@wagmi\/connectors$/, replacement: "@wagmi/connectors/safe" }] },
   preview: { headers: DEV_HEADERS },
   server: { headers: DEV_HEADERS },
 });

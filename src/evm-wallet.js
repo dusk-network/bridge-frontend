@@ -183,7 +183,7 @@ export function reownNetworks(cfg) {
   ];
 }
 
-async function initializeReown() {
+export async function initializeReown() {
   if (appKit || !config.reown.projectId) return appKit;
   if (appKitPromise) return appKitPromise;
   appKitPromise = Promise.all([
