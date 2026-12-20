@@ -137,10 +137,40 @@ test("history seeks through same-block and cross-chain ties and filters by party
   assert.equal((await (await api(path + "&chain=1&kind=approval")).json()).events.length, 1);
   assert.equal((await (await api(path.replaceAll("aa","bb"))).json()).events.length, 0);
   assert.equal((await (await api("events?stream=eth-migrations&kind=migration")).json()).events.length, 1);
-  for (const invalid of ["history","history?address=abc",path+"&chain=2","events?stream=no","events?kind=no","events?limit=0",
+  for (const invalid of ["status?junk=1","history","history?address=abc",path+"&chain=2",path+"&zz=random",path+"&limit=1&limit=2",
+    "events?stream=no","events?kind=no","events?limit=0","events?zz=random",
     "events?limit=201","events?limit=1.5","events?beforeBlock=1","events?beforeBlock=1&beforeLogIndex=-1","events?beforeBlock=9999999999999999&beforeLogIndex=1"]) {
     const bad = await api(invalid);
     assert.equal(bad.status, 400, invalid);
     assertOwnAnswer(bad);
   }
+});
+
+test("canonical cache keys coalesce equivalent history queries and status exposes gap bounds", async (t) => {
+  const BRIDGE_DB = database();
+  const db = BRIDGE_DB.db;
+  db.exec(`INSERT INTO checkpoints VALUES(56,'bsc-payouts',0,200,136,NULL,1000,NULL);
+    INSERT INTO scan_bounds VALUES(56,'bsc-payouts',200,123);
+    INSERT INTO gaps VALUES(56,'bsc-payouts',10,50,5000);`);
+  const cache = new Map();
+  const previous = globalThis.caches;
+  t.after(() => { globalThis.caches = previous; });
+  let puts = 0;
+  globalThis.caches = { default: {
+    match: async (key) => cache.get(key.url)?.clone(),
+    put: async (key, value) => { puts++; cache.set(key.url, value); },
+  } };
+  const call = (p) => worker.fetch(new Request("https://bridge.example/api/bridge/" + p), { BRIDGE_DB, NETWORK: "mainnet" });
+  const upper = "0x" + "AA".repeat(20);
+  assert.equal((await call(`history?address=${upper}`)).status, 200);
+  assert.equal((await call(`history?limit=100&address=${party}`)).status, 200);
+  assert.equal((await call(`history?address=${party}&limit=100`)).status, 200);
+  assert.equal(puts, 1);
+  // Junk params are rejected before cache or D1.
+  assert.equal((await call(`history?address=${party}&rand=123`)).status, 400);
+  assert.equal(puts, 1);
+  const st = await (await call("status")).json();
+  assert.equal(st.streams["bsc-payouts"].gapCount, 1);
+  assert.equal(st.streams["bsc-payouts"].latestGapTo, 50);
+  assert.equal(st.streams["bsc-payouts"].latestGapAt, 5000);
 });

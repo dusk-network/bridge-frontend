@@ -594,7 +594,7 @@ test("EVM history merges both migration chains and exposes destination-only paym
   assert.deepEqual(entries.map((e) => e.routeId), ["bsc-to-dusk","ethereum-to-dusk","dusk-to-bsc"]);
   assert.deepEqual(entries[0].parties, [EVM]);
   assert.equal(entries[0].amountLux, "1234");
-  assert.equal(entries[0].gasWei, "99");
+  assert.equal("gasWei" in entries[0], false);
   assert.equal(entries[1].sourceAt, 1234);
   assert.equal(entries[2].status, "completed");
   assert.equal(entries[2].destinationAt, 1234);

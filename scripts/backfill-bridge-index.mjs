@@ -40,9 +40,15 @@ export async function explorerRows(s, lo, hi, get) {
   return rows;
 }
 
+async function startTimeOf(call, lo, hi) {
+  const origin = await blockAt(call, lo);
+  return origin.time === 0 && lo === 0 && hi >= 1 ? (await blockAt(call, 1)).time : origin.time;
+}
+
 async function rpcRows(s, lo, hi) {
   const call = (method, params) => rpc(s.urls, method, params);
   if (quantity(await call("eth_chainId", [])) !== s.chain) throw new Error("Wrong RPC chain");
+  const startTime = await startTimeOf(call, lo, hi);
   const end = await blockAt(call, hi);
   const rows = [];
   let size = 4000;
@@ -59,10 +65,10 @@ async function rpcRows(s, lo, hi) {
     lo = window.hi + 1;
   }
   if ((await blockAt(call, hi)).hash !== end.hash) throw new Error("Chain changed during backfill");
-  return { rows, hash: end.hash };
+  return { rows, hash: end.hash, startTime };
 }
 
-export function statements(s, lo, hi, rows, hash = null) {
+export function statements(s, lo, hi, rows, hash = null, startTime = null) {
   rows.sort((a,b) => a.block-b.block || a.index-b.index || a.hash.localeCompare(b.hash));
   const lines = rows.map((row) => insert + " VALUES (" + values(s, row).map(sql).join(",") + ");");
   // Only extend contiguous coverage. An import must never move a live
@@ -75,6 +81,12 @@ ON CONFLICT(chain_id,stream) DO UPDATE SET
   finalized_to=max(finalized_to,excluded.finalized_to),
   scanned_to=max(scanned_to,excluded.scanned_to)
 WHERE excluded.start_block<=scanned_to+1 AND excluded.scanned_to>=start_block-1;`);
+  lines.push(`INSERT INTO scan_bounds (chain_id,stream,head,start_time)
+SELECT chain_id,stream,scanned_to,${sql(startTime)} FROM checkpoints
+WHERE chain_id=${s.chain} AND stream=${sql(s.name)} AND start_block<=${lo} AND scanned_to>=${hi}
+ON CONFLICT(chain_id,stream) DO UPDATE SET
+  head=max(head,excluded.head),
+  start_time=CASE WHEN excluded.start_time IS NOT NULL AND (start_time IS NULL OR excluded.start_time<start_time) THEN excluded.start_time ELSE start_time END;`);
   return lines.join("\n") + "\n";
 }
 
@@ -98,11 +110,12 @@ export async function backfill(args, env = process.env) {
   for (const s of list) {
     if (flags.rpc) s.urls = [flags.rpc];
     const readBlock = async (method, [tag]) => (await get({ chainid: s.chain, module: "proxy", action: method, tag, boolean: "false" })).result;
-    const { rows, hash } = source === "rpc" ? await rpcRows(s, lo, hi) : {
+    const { rows, hash, startTime } = source === "rpc" ? await rpcRows(s, lo, hi) : {
+      startTime: await startTimeOf(readBlock, lo, hi),
       hash: (await blockAt(readBlock, hi)).hash,
       rows: await explorerRows(s, lo, hi, get),
     };
-    output += statements(s, lo, hi, rows, hash);
+    output += statements(s, lo, hi, rows, hash, startTime);
   }
   await writeFile(out, output);
 }

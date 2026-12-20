@@ -36,12 +36,15 @@ recent logs. Use `--rpc` for a single chain or `BSC_RPC_URL` and
 `ETHEREUM_RPC_URL` for separate chains. Set overrides as Worker secrets if
 needed for Cron. Never use Vite variables for credentials.
 
-Import contiguous ranges in order. The SQL can be replayed. It leaves existing
-gaps intact and never moves a live checkpoint backwards. To repair a gap,
-rebuild that stream from canonical history with scheduling paused. The
-scheduled scan replaces tentative rows and resets the stream, including
-imported history, on a finalized hash change or rewind below the anchor.
-Monitor `/api/bridge/status` after deployment and reimport history after a reset.
+Import contiguous ranges in order. The SQL can be replayed. It populates
+`scan_bounds.start_time` (`readSince`), leaves existing gaps intact and never
+moves a live checkpoint backwards. To repair a gap, rebuild that stream from
+canonical history with scheduling paused. The scheduled scan replaces tentative
+rows and resets the stream on a finalized hash change (and on testnet, also on
+an Anvil rewind below the anchor); on mainnet a lagging RPC head skips the tick
+without deleting imported history. Monitor `/api/bridge/status` after deployment
+and reimport history after a reset. Unknown or duplicate API query parameters
+return HTTP 400 and are never cached or sent to D1.
 
 ## Coverage and cost
 

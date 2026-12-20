@@ -12,7 +12,7 @@ import { NETWORK_BUSY, actionLead, actionPrivacy, balanceLine, busyNotes, feeNot
 import { DURATION, ESTIMATE, amountsIn, assertShownInFull, byLabel, copiesOf, decode, exactly, fieldOf, fieldsOf, linksOf, paidOf, partsOf, stepPartsOf, textOf } from "./pages.fixtures.js";
 import { buildQuote, withdrawalStepMax } from "./quote.js";
 import { PUBLIC_LINE } from "./transfer-view.js";
-import { cardPage, cardRegions, contractsSheet, footer, header, receiptPage, reviewSheet, walletsSheet, wholeNumbers } from "./views.js";
+import { cardPage, cardRegions, contractsSheet, footer, header, receiptPage, reviewSheet, transferRow, walletsSheet, wholeNumbers } from "./views.js";
 import { formatDateTime, formatMaxFee } from "./format.js";
 import { approveLines, duskCallLines, duskTransferLines, migrateLines, withdrawalAmount } from "./wallet-lines.js";
 import { NO_PAYOUT, createTracking } from "./tracking.js";
@@ -1340,4 +1340,19 @@ test("a label reads exactly as given once its numbers are kept whole, in any lan
     assert.equal(decode(html.replace(/<[^>]*>/gu, "")), label);
     assert.doesNotMatch(html, /<img/u);
   }
+});
+
+test("destination-only indexed payouts open the explorer in a new tab instead of navigating away as a receipt", () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  const model = transfersModel(
+    [{ amountLux: "10000000000", destination: EVM.toLowerCase(), destinationAt: 1_700_000_000_000, hash, id: `dusk-to-bsc:${hash}`, parties: [EVM.toLowerCase()], payoutOnly: true, routeId: "dusk-to-bsc", status: "completed" }],
+    { accounts: [EVM.toLowerCase()], cfg: mainnet, routeOf: (id) => buildRoutes(mainnet).find((r) => r.id === id), timing: { chain: null, transfers: [] } },
+  );
+  const [row] = model.groups.done;
+  assert.equal(row.external, true);
+  assert.match(row.href, /^https:\/\//);
+  const rendered = transferRow(row);
+  assert.match(rendered, /target="_blank" rel="noreferrer"/);
+  assert.match(rendered, /View on explorer \(opens in a new tab\)/);
+  assert.doesNotMatch(rendered, /Open the receipt/);
 });

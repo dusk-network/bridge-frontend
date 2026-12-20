@@ -135,3 +135,56 @@ test("one busy block is committed whole with at most eight receipt reads", async
   assert.equal(f.rows().filter((r) => r.gas_wei === null).length, 4);
   assert.equal(f.cp(f.list[1]).scanned_to, 100);
 });
+
+test("RPC calls use workerd-safe redirect: manual and reject 3xx redirects without following", async (t) => {
+  const seen = [];
+  const BRIDGE_DB = database();
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    seen.push(init.redirect);
+    return new Response(null, { status: 302, headers: { location: "https://evil.example" } });
+  });
+  await syncBridgeIndex({ NETWORK: "testnet", BRIDGE_DB });
+  assert.ok(seen.length > 0);
+  assert.ok(seen.every((value) => value === "manual"));
+  assert.equal(BRIDGE_DB.db.prepare("SELECT last_error FROM checkpoints WHERE stream='bsc-payouts'").get().last_error, "eth_blockNumber failed");
+});
+
+test("mainnet lagging RPC head preserves imported history instead of wiping", async (t) => {
+  const f = fixture(t, "mainnet");
+  const s = f.list[0];
+  f.db.exec(`INSERT INTO bridge_logs VALUES(56,'${hash(5)}',0,'bsc-payouts','payout',5,'${hash(5)}',5000,'${"0x" + "aa".repeat(20)}','${s.contract}','100',NULL);
+    INSERT INTO checkpoints VALUES(56,'bsc-payouts',0,500,436,'${hash(436)}',1000,NULL);
+    INSERT INTO scan_bounds VALUES(56,'bsc-payouts',500,1000);`);
+  // Lagging backend reports head below finalized_to (436): must NOT delete rows or poison last_error.
+  f.head = 350;
+  await f.sync();
+  assert.equal(f.rows().length, 1);
+  assert.equal(f.cp(s).start_block, 0);
+  assert.equal(f.cp(s).finalized_to, 436);
+  assert.equal(f.cp(s).last_error, null);
+});
+
+test("shared timestamp budget exhaustion defers subsequent streams without poisoning last_error", async (t) => {
+  const f = fixture(t);
+  // Seed both streams with existing clean checkpoints so both have work to scan.
+  f.head = 200;
+  f.logs = [
+    ...Array.from({ length: 10 }, (_, i) => log(f.list[0], 110 + i)),
+    ...Array.from({ length: 10 }, (_, i) => log(f.list[1], 130 + i)),
+  ];
+  await f.sync();
+  for (const s of f.list) {
+    const cp = f.cp(s);
+    assert.equal(cp?.last_error ?? null, null, `${s.name} must not record an error when deferred by shared budget`);
+  }
+});
+
+test("payout stream heals missing scan_bounds.start_time after import", async (t) => {
+  const f = fixture(t);
+  const s = f.list[0];
+  f.head = 200;
+  f.db.exec(`INSERT INTO checkpoints VALUES(745745,'bsc-payouts',10,150,142,'${hash(142)}',0,NULL);`);
+  await f.sync();
+  const bounds = f.db.prepare("SELECT * FROM scan_bounds WHERE stream='bsc-payouts'").get();
+  assert.equal(bounds.start_time, 110000);
+});

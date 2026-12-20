@@ -24,7 +24,7 @@ export function streams({ NETWORK, BSC_RPC_URL, ETHEREUM_RPC_URL }) {
   return definitions.map((s) => {
     const contract = s.contract.toLowerCase();
     const topics = s.payout ? [TRANSFER, topic(contract)] : [[TRANSFER, APPROVAL], null, topic(contract)];
-    return { ...s, contract, token: s.token.toLowerCase(), topics, maxDepth: 9500 };
+    return { ...s, contract, token: s.token.toLowerCase(), topics, maxDepth: 9500, resettable: test };
   });
 }
 
@@ -57,15 +57,19 @@ export function decode(s, log, lo, hi) {
 export const insert = "INSERT OR IGNORE INTO bridge_logs (chain_id,tx_hash,log_index,stream,kind,block_number,block_hash,block_time,party,contract,amount_wei,gas_wei)";
 export const values = (s, r) => [s.chain, r.hash, r.index, s.name, r.kind, r.block, r.blockHash, r.time, r.party, s.contract, r.amount, r.gas ?? null];
 
+const budgetError = (message) => Object.assign(new Error(message), { budget: true });
+
 export async function rpc(urls, method, params, budget, timestamp = false) {
   let failure;
   for (const url of urls) {
-    if (timestamp && budget.times-- <= 0) break;
-    if (budget && method === "eth_getTransactionReceipt" && budget.receipts-- <= 0) break;
-    if (budget && --budget.requests < 0) throw new Error("RPC budget exhausted");
+    if (timestamp && budget && budget.times <= 0) throw failure ?? budgetError("Timestamp budget exhausted");
+    if (budget && method === "eth_getTransactionReceipt" && budget.receipts <= 0) throw failure ?? budgetError("Receipt budget exhausted");
+    if (budget && --budget.requests < 0) throw failure ?? budgetError("RPC budget exhausted");
+    if (timestamp && budget) budget.times--;
+    if (budget && method === "eth_getTransactionReceipt") budget.receipts--;
     try {
       const response = await fetch(url, {
-        method: "POST", headers: { "Content-Type": "application/json" }, redirect: "error",
+        method: "POST", headers: { "Content-Type": "application/json" }, redirect: "manual",
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(8000),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
@@ -80,7 +84,7 @@ export async function rpc(urls, method, params, budget, timestamp = false) {
       failure.range ||= /range|too many|limit exceeded|too large|HTTP 413/i.test(error.message);
     }
   }
-  throw failure;
+  throw failure ?? new Error(method + " failed");
 }
 
 export async function windowLogs(s, call, lo, end, size) {
@@ -116,16 +120,24 @@ async function scan(db, s, budget) {
     if (!budget.blocks.has(id)) budget.blocks.set(id, await blockAt(read, n));
     return budget.blocks.get(id);
   };
-  let cp = await query("SELECT * FROM checkpoints WHERE chain_id=? AND stream=?").first();
+  let cp = await query(`SELECT c.*, b.start_time FROM checkpoints c
+    LEFT JOIN scan_bounds b USING(chain_id,stream) WHERE c.chain_id=? AND c.stream=?`).first();
   let start = -1;
   try {
     if (!budget.heads.has(s.chain)) budget.heads.set(s.chain, quantity(await call("eth_blockNumber", [])));
     const head = budget.heads.get(s.chain);
-    if (cp && (head < cp.finalized_to || (cp.finalized_hash && (await block(cp.finalized_to)).hash !== cp.finalized_hash))) {
+    if (cp && head < cp.finalized_to) {
+      // On mainnet a lagging load-balanced replica must never wipe imported history.
+      if (!s.resettable) return;
+      await db.batch(["bridge_logs", "gaps", "checkpoints", "scan_bounds"].map((table) =>
+        query("DELETE FROM " + table + " WHERE chain_id=? AND stream=?")));
+      cp = null;
+    } else if (cp && cp.finalized_hash && (await block(cp.finalized_to)).hash !== cp.finalized_hash) {
       await db.batch(["bridge_logs", "gaps", "checkpoints", "scan_bounds"].map((table) =>
         query("DELETE FROM " + table + " WHERE chain_id=? AND stream=?")));
       cp = null;
     }
+    let hasStart = cp?.start_time != null;
     start = cp && cp.start_block >= 0 ? cp.start_block : Math.max(0, head - 3999);
     const next = cp && cp.start_block >= 0 ? cp.finalized_to + 1 : start;
     if (next > head) {
@@ -166,7 +178,7 @@ async function scan(db, s, budget) {
         }
         writes.push(db.prepare(insert + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").bind(...values(s, row)));
       }
-      if (hi < lo) throw new Error("Timestamp budget exhausted");
+      if (hi < lo) throw budgetError("Timestamp budget exhausted");
       // Only the live tip needs replay. Behind the tip even a short prefix
       // must advance, otherwise a dense run of blocks can starve forever.
       const finalized = Math.max(next - 1, Math.min(hi, head - s.overlap));
@@ -174,8 +186,9 @@ async function scan(db, s, budget) {
       const now = Date.now();
       if (!count && next < lo) writes.push(query("INSERT OR IGNORE INTO gaps VALUES (?,?,?,?,?)", next, lo - 1, now));
       let since = null;
-      if (s.payout && lo === start && budget.times > 0) {
-        since = (await block(start, timestamp)).time;
+      if (s.payout && !hasStart && budget.times > 0 && (lo === start || start >= head - s.maxDepth)) {
+        const origin = await block(start, timestamp);
+        since = origin.time === 0 && start === 0 && head >= 1 && budget.times > 0 ? (await block(1, timestamp)).time : origin.time;
       }
       await db.batch([
         // Drop the previous tentative tail too if the head moved backwards
@@ -185,11 +198,14 @@ async function scan(db, s, budget) {
         query("INSERT INTO scan_bounds VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET head=excluded.head,start_time=coalesce(start_time,excluded.start_time)", head, since),
         query("INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?,?,?,?,NULL)", start, hi, finalized, hash, now),
       ]);
+      if (since != null) hasStart = true;
       if (hi !== window.hi) break;
       lo = hi + 1;
     }
   } catch (error) {
-    const message = /^eth_\w+ failed$/.test(error.message) ? error.message : "Bridge scan failed";
+    // Shared budget exhaustion defers this stream to the next rotated tick without poisoning status.
+    if (error?.budget) return;
+    const message = /^eth_\w+ failed$/.test(error?.message) ? error.message : "Bridge scan failed";
     await query("INSERT INTO checkpoints VALUES (?,?,?,?,?,NULL,0,?) ON CONFLICT DO UPDATE SET last_error=excluded.last_error",
       start, start - 1, start - 1, message).run();
   }

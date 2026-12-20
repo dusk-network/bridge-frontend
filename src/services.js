@@ -130,12 +130,14 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
   // their EVM chain through the EVM wallet while it's on that chain.
   const hyperlane = cfg.hyperlane?.enabled ? createHyperlaneReads({ cfg, node, rpc, wallet: getEvmState }) : null;
 
+  const index = bridgeIndex(cfg.profile);
   const clients = new Map();
   const tracking = createTracking({
     archive,
     cache: kept,
     config: cfg,
     hyperlane,
+    index,
     node,
     receiptClient: (network) => {
       if (!clients.has(network))
@@ -146,7 +148,6 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
     withdrawals,
   });
 
-  const index = bridgeIndex(cfg.profile);
   const discovery = createDiscovery({ archive, cfg, evmIndex: index.history, rpc });
   const evmReads = createEvmReads({ cfg, rpc, rpcBatch });
   // How long DuskEVM's routes take, as its chains say, kept per network.

@@ -10,6 +10,7 @@ import { WithdrawalError } from "@dusk-network/protocols/duskevm-withdrawals";
 import { BRIDGE_FUNCTIONS, decodeBridgeCall } from "@dusk-network/protocols/duskevm";
 import { decodeFunctionData, toHex } from "viem";
 
+import { indexedServicePayout } from "./bridge-index.js";
 import { WEI_PER_LUX } from "./format.js";
 import { createHyperlaneTracking } from "./hyperlane-tracking.js";
 import { MIGRATION_ABI } from "./legacy-migration.js";
@@ -276,12 +277,20 @@ export function createTracking(deps) {
     } catch {
       return failed(NO_PAYOUT["no-address"], { ...patch, ...PAID_NOTHING });
     }
+    const taken = takenDestinations(entry, others);
+    if (route.id === "dusk-to-bsc" && deps.index && sourceAt) {
+      const matched = await indexedServicePayout({
+        archive, cfg: config, entry, index: deps.index, netLux: value - service.feeLux,
+        notBefore: sentFrom(entry), recipient, sourceAt, taken,
+      }).catch(() => null);
+      if (matched) return completed({ ...patch, destinationAt: matched.at, destinationHash: matched.hash, receivedLux: matched.amount.toString() });
+    }
     // The DUSK token's transfer from the route's payout address to the memo's.
     const peers = waitingAlike(entry, others, (other) => sameAddress(other.destination, recipient) && String(other.amountLux) === patch.amountLux);
     const { arrivals } = await serviceArrivals({
       ...searchOn(network, config.evmNetworks[network].rpcUrl),
       archive,
-      taken: takenDestinations(entry, others),
+      taken,
       transfers: [entry, ...peers].map((item) => ({ fee: service.feeLux, hash: item.hash, notBefore: sentFrom(item), route: route.id, scan: item.scan })),
     });
     const [arrival] = arrivals.values();

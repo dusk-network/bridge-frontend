@@ -658,7 +658,7 @@ const actionNeedsWallet = (kind) =>
 export function transferRow(row, { canAct = true } = {}) {
   let right;
   // Its group says its state; the whole row opens its receipt.
-  if (!row.action) right = `<span class="lnk" aria-hidden="true">${icon("chev-r")}</span>`;
+  if (!row.action) right = `<span class="lnk" aria-hidden="true">${icon(row.external ? "ext" : "chev-r")}</span>`;
   else if (!canAct) right = actionNeedsWallet(row.action.kind);
   // A claim waiting for the account that proved it: its receipt says which.
   else if (row.action.blocked) right = `<span class="tag">${icon("info")}Switch account to claim</span>`;
@@ -668,8 +668,10 @@ export function transferRow(row, { canAct = true } = {}) {
   // Whom it pays and its transaction, so equal transfers are told apart.
   const to = row.to ? `To ${row.to.name ? html(row.to.name) : `<code class="mono">${html(row.to.address)}</code>`}` : "";
   const meta = [to, row.hash ? `<code class="mono">${html(row.hash)}</code>` : ""].filter(Boolean).join(" · ");
+  const linkTarget = row.external ? ' target="_blank" rel="noreferrer"' : "";
+  const linkAction = row.external ? "View on explorer (opens in a new tab)" : "Open the receipt";
   // Its id finds it again once the list is drawn again, with focus on it (`controlSelector`).
-  return `<li class="tr" data-status="${html(row.status)}"><a class="tr-link" id="tr-${html(row.id)}" href="${html(row.href)}" aria-label="${html(row.title)}, ${html(row.amountText)}, ${html(row.statusWord)}. Open the receipt"${exactTitle(row.amountExact, row.amountText)}></a>${pairMark(row.pair[0], row.pair[1])}<div class="tr-main"><div class="t1">${html(row.title)}</div><div class="t2">${html(row.subline)}</div>${meta ? `<div class="t3">${meta}</div>` : ""}${trackerBars(row.tracker)}</div><div class="rt"><span class="am num">${wholeNumbers(row.amountText, ".rt")}</span>${right}</div></li>`;
+  return `<li class="tr" data-status="${html(row.status)}"><a class="tr-link" id="tr-${html(row.id)}" href="${html(row.href)}"${linkTarget} aria-label="${html(row.title)}, ${html(row.amountText)}, ${html(row.statusWord)}. ${linkAction}"${exactTitle(row.amountExact, row.amountText)}></a>${pairMark(row.pair[0], row.pair[1])}<div class="tr-main"><div class="t1">${html(row.title)}</div><div class="t2">${html(row.subline)}</div>${meta ? `<div class="t3">${meta}</div>` : ""}${trackerBars(row.tracker)}</div><div class="rt"><span class="am num">${wholeNumbers(row.amountText, ".rt")}</span>${right}</div></li>`;
 }
 
 /**

@@ -49,4 +49,23 @@ test("RPC CLI checks chain, shrinks windows and writes real block times", async 
   db.exec(await readFile(out,"utf8"));
   assert.deepEqual(db.prepare("SELECT block_time FROM bridge_logs").all().map((r) => r.block_time), [123000,123000]);
   assert.equal(db.prepare("SELECT finalized_hash FROM checkpoints").get().finalized_hash, hash(100));
+  const bounds = db.prepare("SELECT head, start_time FROM scan_bounds").get();
+  assert.deepEqual([bounds.head, bounds.start_time], [100, 123000]);
+});
+
+test("backfill from block 0 falls back to block 1 timestamp when genesis timestamp is 0", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "bridge-sql-"));
+  t.after(() => rm(dir, { recursive: true }));
+  const out = join(dir, "index.sql");
+  const s = streams({ NETWORK: "testnet" })[0];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { method, params: [p] } = JSON.parse(init.body);
+    if (method === "eth_chainId") return Response.json({ result: hex(s.chain) });
+    if (method === "eth_getBlockByNumber") return Response.json({ result: { hash: hash(+p), number: p, timestamp: hex(+p === 0 ? 0 : 1_600_000_000) } });
+    return Response.json({ result: [] });
+  });
+  await backfill(["--network","testnet","--source","rpc","--stream",s.name,"--rpc","https://rpc.example","--from-block","0","--to-block","10","--out",out]);
+  const { db } = database();
+  db.exec(await readFile(out,"utf8"));
+  assert.equal(db.prepare("SELECT start_time FROM scan_bounds").get().start_time, 1_600_000_000_000);
 });

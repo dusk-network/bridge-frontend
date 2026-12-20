@@ -289,7 +289,7 @@ function indexedEntries(events, address, cfg) {
         !/^\d+$/.test(e.amountWei) || !Number.isSafeInteger(e.at)) continue;
     const entry = { amountLux: String(BigInt(e.amountWei) / WEI_PER_LUX), hash: e.hash, parties: [address] };
     if (e.kind === "migration" && cfg.migrations.includes(network) && partyKey(chain.migrationContract) === e.contract)
-      entries.push({ ...entry, routeId: network + "-to-dusk", sender: address, sourceAt: e.at, gasWei: e.gasWei ?? undefined });
+      entries.push({ ...entry, routeId: network + "-to-dusk", sender: address, sourceAt: e.at });
     // The payout names no Dusk source. Show the payment itself until the
     // normal tracker has linked it to a transfer, without reserving its hash.
     if (e.kind === "payout" && cfg.service?.network === "bsc" && partyKey(cfg.service.payoutAddress) === e.contract)

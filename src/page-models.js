@@ -621,6 +621,7 @@ export function transfersModel(entries, { account = "", accounts, cfg, locale, n
       // Its transaction, as the receipt and Look up know it.
       hash: short(entry.hash),
       href: entry.payoutOnly ? explorerTxUrl(cfg, route.to.id, entry.hash) : transferHref(entry.hash),
+      ...(entry.payoutOnly ? { external: true } : {}),
       id: entry.id,
       pair: view.pair,
       status: view.status,
