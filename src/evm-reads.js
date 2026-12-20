@@ -3,8 +3,7 @@
 // so the page can read.
 
 import { withdrawalCall } from "@dusk-network/protocols/duskevm-withdrawals";
-import { erc20Abi as ERC20 } from "@dusk/evm-sdk";
-import { decodeFunctionResult, encodeFunctionData, parseAbi, toHex } from "viem";
+import { decodeFunctionResult, encodeFunctionData, erc20Abi as ERC20, parseAbi, toHex } from "viem";
 
 import { MIGRATION_ABI } from "./legacy-migration.js";
 

@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { erc20Abi } from "@dusk/evm-sdk";
-import { toFunctionSelector } from "viem";
+import { erc20Abi, toFunctionSelector } from "viem";
 
 import { MIGRATION_ABI, parseMigrationAmount } from "./legacy-migration.js";
 
@@ -14,7 +13,7 @@ test("legacy migration accepts exact Lux and rejects fractions the contract roun
 });
 
 test("the token and migration calls are encoded as the contracts take them", () => {
-  // The SDK's ERC-20 ABI, as the token contracts' own functions.
+  // viem's ERC-20 ABI, as the token contracts' own functions.
   const selector = (abi, name) => toFunctionSelector(abi.find((item) => item.name === name));
   assert.deepEqual(["allowance", "approve", "balanceOf"].map((name) => selector(erc20Abi, name)), ["0xdd62ed3e", "0x095ea7b3", "0x70a08231"]);
   assert.equal(selector(MIGRATION_ABI, "migrate"), toFunctionSelector("function migrate(uint256 amount, string targetAddress)"));
