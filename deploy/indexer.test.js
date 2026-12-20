@@ -192,3 +192,17 @@ test("payout stream heals missing scan_bounds.start_time after import", async (t
   const bounds = f.db.prepare("SELECT * FROM scan_bounds WHERE stream='bsc-payouts'").get();
   assert.equal(bounds.start_time, 110000);
 });
+
+test("dense payout initialization records scan_bounds.start_time on the first tick despite exhausting row timestamps", async (t) => {
+  const f = fixture(t);
+  t.mock.method(Date, "now", () => 0);
+  f.head = 200;
+  // 10 distinct payout blocks exhaust the 8-timestamp row budget on tick 1;
+  // start_time (block 0 -> 100s = 100000ms) must still be recorded without starving.
+  f.logs = Array.from({ length: 10 }, (_, i) => log(f.list[0], 10 + i));
+  await f.sync();
+  const bounds = f.db.prepare("SELECT * FROM scan_bounds WHERE stream='bsc-payouts'").get();
+  assert.equal(bounds.start_time, 100000);
+  assert.equal(f.cp(f.list[0]).scanned_to, 17);
+  assert.equal(f.cp(f.list[0]).last_error, null);
+});
