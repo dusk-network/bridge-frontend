@@ -140,16 +140,22 @@ async function scan(db, s, budget) {
     let hasStart = cp?.start_time != null;
     start = cp && cp.start_block >= 0 ? cp.start_block : Math.max(0, head - 3999);
     const next = cp && cp.start_block >= 0 ? cp.finalized_to + 1 : start;
+    const readOriginTime = async () => {
+      const origin = await block(start);
+      return origin.time === 0 && start === 0 && head >= 1 ? (await block(1)).time : origin.time;
+    };
     if (next > head) {
+      const since = s.payout && !hasStart && start >= head - s.maxDepth ? await readOriginTime() : null;
       // The tip can rewind exactly to the saved anchor, leaving no window.
       await db.batch([
         query("DELETE FROM bridge_logs WHERE chain_id=? AND stream=? AND block_number>?", head),
-        query("INSERT INTO scan_bounds VALUES (?,?,?,NULL) ON CONFLICT DO UPDATE SET head=excluded.head", head),
+        query("INSERT INTO scan_bounds VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET head=excluded.head,start_time=coalesce(start_time,excluded.start_time)", head, since),
         db.prepare("UPDATE checkpoints SET scanned_to=?,updated_at=?,last_error=NULL WHERE chain_id=? AND stream=?").bind(head, Date.now(), ...key),
       ]);
       return;
     }
     let lo = Math.max(next, head - s.maxDepth + 1);
+    let since = s.payout && !hasStart && (lo === start || start >= head - s.maxDepth) ? await readOriginTime() : null;
     let size = 4000;
     for (let count = 0; count < 2 && lo <= head; count++) {
       const window = await windowLogs(s, call, lo, head, size);
@@ -185,11 +191,6 @@ async function scan(db, s, budget) {
       const hash = finalized >= 0 ? (await block(finalized)).hash : null;
       const now = Date.now();
       if (!count && next < lo) writes.push(query("INSERT OR IGNORE INTO gaps VALUES (?,?,?,?,?)", next, lo - 1, now));
-      let since = null;
-      if (s.payout && !hasStart && budget.times > 0 && (lo === start || start >= head - s.maxDepth)) {
-        const origin = await block(start, timestamp);
-        since = origin.time === 0 && start === 0 && head >= 1 && budget.times > 0 ? (await block(1, timestamp)).time : origin.time;
-      }
       await db.batch([
         // Drop the previous tentative tail too if the head moved backwards
         // or this run could only resolve a shorter prefix.
@@ -198,7 +199,10 @@ async function scan(db, s, budget) {
         query("INSERT INTO scan_bounds VALUES (?,?,?,?) ON CONFLICT DO UPDATE SET head=excluded.head,start_time=coalesce(start_time,excluded.start_time)", head, since),
         query("INSERT OR REPLACE INTO checkpoints VALUES (?,?,?,?,?,?,?,NULL)", start, hi, finalized, hash, now),
       ]);
-      if (since != null) hasStart = true;
+      if (since != null) {
+        hasStart = true;
+        since = null;
+      }
       if (hi !== window.hi) break;
       lo = hi + 1;
     }
