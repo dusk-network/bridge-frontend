@@ -163,3 +163,21 @@ test("the README's preview of testnet's site builds it with testnet's settings, 
     "deploy/node_modules/.bin/wrangler dev --env testnet",
   ]);
 });
+
+test("the scheduled Worker's filters follow the same network as the site", async () => {
+  const { streams } = await import("../deploy/indexer.js");
+  assert.deepEqual(wrangler.triggers.crons, ["*/10 * * * *"]);
+  for (const [network, env] of Object.entries(wrangler.env)) {
+    assert.equal(env.vars.NETWORK, network);
+    const { chains, migrations, services } = networks[network].routes;
+    for (const stream of streams(env.vars)) {
+      const id = stream.name.startsWith("eth-") ? "ethereum" : "bsc";
+      const chain = chains[id];
+      const contract = stream.payout ? services.find((s) => s.chain === id).payoutAddress : migrations.find((s) => s.chain === id).contract;
+      assert.equal(stream.chain, chain.chainId);
+      assert.equal(stream.token, chain.token.toLowerCase());
+      assert.equal(stream.contract, contract.toLowerCase());
+      assert.equal(stream.urls[0], chain.rpcUrl);
+    }
+  }
+});

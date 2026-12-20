@@ -280,6 +280,24 @@ export function entryFromWithdrawal(record, address) {
   };
 }
 
+function indexedEntries(events, address, cfg) {
+  const entries = [];
+  for (const e of events ?? []) {
+    const network = e?.stream === "eth-migrations" ? "ethereum" : "bsc";
+    const chain = cfg.evmNetworks[network];
+    if (chain?.chainId !== e?.chainId || e.party !== partyKey(address) || !/^0x[0-9a-f]{64}$/.test(e.hash) ||
+        !/^\d+$/.test(e.amountWei) || !Number.isSafeInteger(e.at)) continue;
+    const entry = { amountLux: String(BigInt(e.amountWei) / WEI_PER_LUX), hash: e.hash, parties: [address] };
+    if (e.kind === "migration" && cfg.migrations.includes(network) && partyKey(chain.migrationContract) === e.contract)
+      entries.push({ ...entry, routeId: network + "-to-dusk", sender: address, sourceAt: e.at });
+    // The payout names no Dusk source. Show the payment itself until the
+    // normal tracker has linked it to a transfer, without reserving its hash.
+    if (e.kind === "payout" && cfg.service?.network === "bsc" && partyKey(cfg.service.payoutAddress) === e.contract)
+      entries.push({ ...entry, routeId: "dusk-to-bsc", destination: address, destinationAt: e.at, payoutOnly: true, status: "completed" });
+  }
+  return mergeTransfers([], entries);
+}
+
 /**
  * Finds the connected accounts' transfers.
  *
@@ -287,9 +305,10 @@ export function entryFromWithdrawal(record, address) {
  * @param {object} deps.archive the Dusk node's archive (@dusk-network/protocols/history)
  * @param {object} deps.cfg
  * @param {(network: string, method: string, params: unknown[]) => Promise<any>} deps.rpc
+ * @param {(address:string) => Promise<object[]|null>} [deps.evmIndex]
  * @param {Storage} [deps.storage]
  */
-export function createDiscovery({ archive, cfg, rpc, storage = defaultStorage() }) {
+export function createDiscovery({ archive, cfg, evmIndex, rpc, storage = defaultStorage() }) {
   async function duskAccount(account, maxRequests) {
     const store = historyStore(stateKey(cfg, "dusk", account), cfg, storage);
     const history = createHistory({ account, archive, network: cfg.network, store });
@@ -357,14 +376,19 @@ export function createDiscovery({ archive, cfg, rpc, storage = defaultStorage() 
      * request budgets. Returns the entries found and the sources' coverage.
      * One run at a time: discovery-runs.js runs it.
      */
-    async discover({ dusk, duskRequests, evm, evmRequests }) {
+    async discover({ dusk, duskRequests, evm, evmRequests, onIndex }) {
       const jobs = [];
+      const indexed = evm && evmIndex ? evmIndex(evm).then((events) => {
+        const entries = indexedEntries(events, evm, cfg);
+        if (events) onIndex?.(entries);
+        return entries;
+      }).catch(() => []) : [];
       if (dusk) jobs.push(duskAccount(dusk, duskRequests).then((r) => ({ ...r, source: "dusk" })));
       if (evm && cfg.duskEvm.enabled) jobs.push(evmAddress(evm, evmRequests).then((r) => ({ ...r, source: "l2" })));
       if (evm && cfg.service && archive) jobs.push(paying(evm).then((r) => ({ ...r, source: "memo" })));
       const results = await Promise.allSettled(jobs);
       return {
-        entries: results.flatMap((result) => (result.status === "fulfilled" ? result.value.entries : [])),
+        entries: results.flatMap((result) => (result.status === "fulfilled" ? result.value.entries : [])).concat(await indexed),
         errors: results.filter((result) => result.status === "rejected").map((result) => result.reason),
         sources: Object.fromEntries(
           results.filter((result) => result.status === "fulfilled").map((result) => [result.value.source, result.value.state]),
@@ -381,6 +405,7 @@ export function createDiscovery({ archive, cfg, rpc, storage = defaultStorage() 
  * and network fee: once a visit, until a check fills them in.
  */
 export function followAfterDiscovery(entry, { known, tracked }) {
+  if (entry.payoutOnly) return false;
   if (entry.status === "pending") return !known.has(entry.id) || !tracked.has(entry.id);
   return entry.status === "completed" && !entry.sourceAt && !tracked.has(entry.id);
 }

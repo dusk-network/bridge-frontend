@@ -4,6 +4,7 @@ import { evmAddressOf } from "@dusk-network/protocols/duskevm";
 import { createMulticallFetch } from "@hdauven/dusk-multicall";
 import { createPublicClient, http } from "viem";
 
+import { bridgeIndex, indexedStatus } from "./bridge-index.js";
 import { config } from "./config.js";
 import { createChainTimes, readDepositLag } from "./chain-times.js";
 import { createDiscovery } from "./discovery.js";
@@ -129,12 +130,14 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
   // their EVM chain through the EVM wallet while it's on that chain.
   const hyperlane = cfg.hyperlane?.enabled ? createHyperlaneReads({ cfg, node, rpc, wallet: getEvmState }) : null;
 
+  const index = bridgeIndex(cfg.profile);
   const clients = new Map();
   const tracking = createTracking({
     archive,
     cache: kept,
     config: cfg,
     hyperlane,
+    index,
     node,
     receiptClient: (network) => {
       if (!clients.has(network))
@@ -145,7 +148,7 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
     withdrawals,
   });
 
-  const discovery = createDiscovery({ archive, cfg, rpc });
+  const discovery = createDiscovery({ archive, cfg, evmIndex: index.history, rpc });
   const evmReads = createEvmReads({ cfg, rpc, rpcBatch });
   // How long DuskEVM's routes take, as its chains say, kept per network.
   const times = withdrawals
@@ -172,17 +175,17 @@ export function createServices(cfg = config, { fetchDriver } = {}) {
      * How a route is doing before someone sends: from this deployment's own
      * endpoints. Hyperlane's routes have no payout to read it from.
      */
-    status: (route) =>
-      route.mode === "hyperlane"
-        ? Promise.resolve(null)
-        : bridgeStatus({
-            archive,
-            cache: kept,
-            network: cfg.network,
-            nodeUrl: cfg.dusk.nodeUrl,
-            route: route.id,
-            rpcUrl: urls[route.to.kind === "evm" ? route.to.id : route.from.id],
-          }),
+    async status(route) {
+      if (route.mode === "hyperlane") return null;
+      if (route.id === "dusk-to-bsc" && (route.mode === "service-transfer" || route.kind === "service")) {
+        const status = await indexedStatus({ archive, cfg, index, rpc });
+        if (status) return status;
+      }
+      return bridgeStatus({
+        archive, cache: kept, network: cfg.network, nodeUrl: cfg.dusk.nodeUrl,
+        route: route.id, rpcUrl: urls[route.to.kind === "evm" ? route.to.id : route.from.id],
+      });
+    },
     times,
     tracking,
     withdrawals,

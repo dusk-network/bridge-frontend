@@ -579,3 +579,25 @@ test("upgrading from a retired service route invalidates cached service records 
   const switched = await rescan(storage, [service(42, tip - 40)], { ...cfg, service: { ...cfg.service, account: OTHER } });
   assert.deepEqual([switched.entries, JSON.parse(storage.getItem(key)).serviceAccount], [[], OTHER]);
 });
+
+test("EVM history merges both migration chains and exposes destination-only payments without approvals", async () => {
+  const config = {
+    duskEvm: { enabled: false }, migrations: ["ethereum","bsc"],
+    evmNetworks: { bsc: { chainId: 56, migrationContract: EVM }, ethereum: { chainId: 1, migrationContract: EVM } },
+    service: { network: "bsc", payoutAddress: EVM },
+  };
+  const entry = { stream: "bsc-migrations", chainId: 56, party: EVM, contract: EVM, hash: "0x"+h(11), at: 1234, amountWei: "1234000000000", gasWei: "99", kind: "migration" };
+  const events = [entry, entry, { ...entry, kind: "approval", hash: "0x"+h(42) },
+    { ...entry, stream: "eth-migrations", chainId: 1 }, { ...entry, kind: "payout", stream: "bsc-payouts", hash: "0x"+h(44) }];
+  const discover = (result) => createDiscovery({ cfg: config, evmIndex: async () => result }).discover({ evm: EVM });
+  const { entries } = await discover(events);
+  assert.deepEqual(entries.map((e) => e.routeId), ["bsc-to-dusk","ethereum-to-dusk","dusk-to-bsc"]);
+  assert.deepEqual(entries[0].parties, [EVM]);
+  assert.equal(entries[0].amountLux, "1234");
+  assert.equal("gasWei" in entries[0], false);
+  assert.equal(entries[1].sourceAt, 1234);
+  assert.equal(entries[2].status, "completed");
+  assert.equal(entries[2].destinationAt, 1234);
+  assert.equal(followAfterDiscovery(entries[2], {}), false);
+  assert.deepEqual(await discover(null), { entries: [], errors: [], sources: {} });
+});
