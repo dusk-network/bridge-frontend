@@ -9,7 +9,8 @@ export function streams({ NETWORK, BSC_RPC_URL, ETHEREUM_RPC_URL }) {
   const test = NETWORK === "testnet";
   const bsc = {
     chain: test ? 745745 : 56, overlap: test ? 8 : 64,
-    urls: [BSC_RPC_URL || (test ? "https://anvil.testnet.dusk.network" : "https://bsc-rpc.publicnode.com")],
+    urls: BSC_RPC_URL ? [BSC_RPC_URL] : test ? ["https://anvil.testnet.dusk.network"]
+      : ["https://bsc-rpc.publicnode.com", "https://public-bsc.nownodes.io", "https://public-bsc-mainnet.fastnode.io", "https://bsc.api.pocket.network"],
     token: test ? "0xBCEe5c06Eda885A6471a0E87f513e7492d411B61" : "0xB2BD0749DBE21f623d9BABa856D3B0f0e1BFEc9C",
   };
   const definitions = [
@@ -81,7 +82,8 @@ export async function rpc(urls, method, params, budget, timestamp = false) {
     } catch (error) {
       // Keep endpoint credentials and provider messages out of public status.
       failure ??= new Error(method + " failed");
-      failure.range ||= /range|too many|limit exceeded|too large|HTTP 413/i.test(error.message);
+      failure.range ||= !/rate.?limit/i.test(error.message) &&
+        /range|too many|limit exceeded|size exceeded|too large|HTTP 413/i.test(error.message);
     }
   }
   throw failure ?? new Error(method + " failed");

@@ -27,10 +27,11 @@ const answer = (status, headers = {}) =>
 
 const cors = { "Access-Control-Allow-Origin": "*" };
 const methods = "GET, HEAD, OPTIONS";
+const cacheControl = (ttl) => ttl ? `public, max-age=${ttl}, stale-while-revalidate=${2 * ttl}` : "no-store";
 const json = (body, status = 200, ttl = 0) => new Response(JSON.stringify(body), {
   status, headers: {
     ...HEADERS, ...cors, "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": ttl ? `public, max-age=${ttl}, stale-while-revalidate=${2 * ttl}` : "no-store",
+    "Cache-Control": cacheControl(ttl),
   },
 });
 
@@ -158,13 +159,20 @@ async function api(url, env, ctx) {
   const list = streams(env);
   const parsed = parseQuery(path, list, url.searchParams);
   if (!parsed) return json({ error: "Invalid parameters" }, 400);
+  const ttl = path === "history" ? 15 : 30;
   const cache = globalThis.caches?.default;
   const key = new Request(url.origin + url.pathname + (parsed.query ? "?" + parsed.query : ""));
   const hit = await cache?.match(key).catch(() => null);
-  if (hit) return hit;
+  if (hit) {
+    // Cloudflare's Cache API can raise max-age to the zone Browser Cache TTL
+    // on stored responses; restore the endpoint's intended client TTL on hits.
+    const response = new Response(hit.body, hit);
+    response.headers.set("Cache-Control", cacheControl(ttl));
+    return response;
+  }
   const result = path === "status" ? await status(env.BRIDGE_DB, env.NETWORK, list)
     : await events(env.BRIDGE_DB, env.NETWORK, list, parsed);
-  const response = json(result, 200, path === "history" ? 15 : 30);
+  const response = json(result, 200, ttl);
   if (cache) {
     const saved = cache.put(key, response.clone()).catch(() => {});
     if (ctx) ctx.waitUntil(saved);
