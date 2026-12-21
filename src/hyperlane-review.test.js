@@ -37,7 +37,7 @@ test("the first transfer's claim is said for the account the review pays, as rea
   const claim = first.checks.filter((check) => !known.has(check.html));
   assert.equal(claim.length, 1);
   assert.match(textOf(claim[0].html), exactly("EURd"));
-  assert.deepEqual(amountsIn(claim[0].html), ["≤0.003 DUSK"]);
+  assert.deepEqual(amountsIn(claim[0].html), ["≤0.035 DUSK"]);
   // Held for the account's claim, never released by itself.
   assert.match(textOf(claim[0].html), /\bclaim/iu);
   assert.doesNotMatch(textOf(claim[0].html), /\bautomatic/iu);
@@ -45,7 +45,7 @@ test("the first transfer's claim is said for the account the review pays, as rea
 
 test("a reviewed claim is built again as it's sent: unchanged it goes, another amount is reviewed again, nothing held isn't sent", async () => {
   const deps = (pending) => ({ account: ACCOUNT, cfg, ...hyperlaneChain(cfg, { pending }), signer: ACCOUNT, token: T.EURd });
-  const reviewed = { fnName: "claim_pending", gas: { limit: "3000000", price: "2" }, pending: 10_000_000n };
+  const reviewed = { fnName: "claim_pending", gas: { limit: "35000000", price: "2" }, pending: 10_000_000n };
   assert.deepEqual(await recheckClaim(reviewed, deps(10_000_000n)).then(({ changed, request }) => [changed, request.gas.price]), [false, "2"]);
   const more = await recheckClaim(reviewed, deps(25_000_000n));
   assert.deepEqual([more.changed, more.request.pending], [true, 25_000_000n]);

@@ -101,7 +101,7 @@ test("a claim is the call the package checked, at the gas price the page quoted"
       display: { label: "Claim a DuskEVM withdrawal" },
       fnArgs: undefined,
       fnName: "finalizeWithdrawalTransaction",
-      gas: { limit: "51000000", price: "1" },
+      gas: { limit: "101000000", price: "1" },
     },
   );
   assert.deepEqual([claim, decoded.amountWei, decoded.recipient.account], [null, 1_008n * 10n ** 18n, PAID]);
@@ -123,7 +123,7 @@ test("a proof says when it can be claimed, and is the package's checked call", a
   assert.deepEqual(setup.loaded, [cfg.duskEvm.optimismPortalDriver.url]);
   const proof = { latest_blockhash: bytes(BLOCK.hash), message_passer_storage_root: bytes(STORAGE), state_root: bytes(BLOCK.stateRoot), version: bytes(ZERO) };
   assert.deepEqual(request.fnArgs, driver.encodeInputFn("proveWithdrawalTransaction", driverJson([withdrawalInput(messagePassedLog), u256(0), proof, NODES.map(bytes)])));
-  assert.deepEqual([request.fnName, request.display.label, request.gas], ["proveWithdrawalTransaction", "Prove a DuskEVM withdrawal", { limit: "51000000", price: "1" }]);
+  assert.deepEqual([request.fnName, request.display.label, request.gas], ["proveWithdrawalTransaction", "Prove a DuskEVM withdrawal", { limit: "101000000", price: "1" }]);
   assert.deepEqual([decoded.kind, decoded.disputeGameIndex, decoded.recipient.account], ["prove", 0n, PAID]);
   // Its game resolved long ago: claimable exactly the Portal's maturity after it's proved.
   assert.deepEqual(claim, { at: (TIP.timestamp + 604_800) * 1_000, exact: true, overdue: false });
@@ -168,7 +168,7 @@ test("a proof or claim the package refuses says why in the page's words", async 
   const status = (stage, more = {}) => ({ stage, ...more });
 
   // Through the page: more gas than the bound allows, as transfer-view expects it.
-  const bounded = createPageWithdrawals({ ...cfg, gasLimitUpper: 50_000_000n }, chain());
+  const bounded = createPageWithdrawals({ ...cfg, gasLimitUpper: 100_999_999n }, chain());
   await assert.rejects(bounded.request("finalize", TX, { submitter: ME }), { message: WITHDRAWAL_GAS_REFUSAL });
 
   assert.equal(words("claimed"), "This withdrawal is already claimed.");

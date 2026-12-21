@@ -95,9 +95,9 @@ function assertUnlimited(text) {
 test("the card's route row gives each route its time and the coin and cost of its fee", () => {
   const line = (mode, cfg = testnet, timing) => routeLine(routesOf(cfg)[mode], cfg, { timing });
   assert.match(line("duskevm-deposit"), exactly("~1 min"));
-  assert.deepEqual(amountsIn(line("duskevm-deposit")), ["≤0.005 DUSK"]);
+  assert.deepEqual(amountsIn(line("duskevm-deposit")), ["≤0.03 DUSK"]);
   // The withdrawal's time is the chain's: none until it's read. Its two steps on Dusk, the proof and the claim, as one figure.
-  assert.deepEqual(amountsIn(line("duskevm-withdrawal")), ["≤0.102 DUSK"]);
+  assert.deepEqual(amountsIn(line("duskevm-withdrawal")), ["≤0.202 DUSK"]);
   assert.doesNotMatch(line("duskevm-withdrawal"), DURATION);
   const read = { chain: { withdrawal: { finalitySeconds: 302_400, maturitySeconds: 604_800, outputSeconds: 1_700 } } };
   assert.match(line("duskevm-withdrawal", testnet, read), exactly("~7 days"));
@@ -789,10 +789,10 @@ test("a migration's network fee counts the approval it spent, whichever app sign
 test("a claim's fee maximum on the receipt uses the withdrawal's own gas once it's known", () => {
   const ready = { amountLux: "1000000000", hash: `0x${"0c".repeat(32)}`, id: "w", routeId: "dusk-evm-to-dusk", stage: "ready_to_finalize", status: "pending" };
   const url = "https://bridge.example.org/#/transfer/w";
-  // Unknown yet: the bound (1M on top of 50M).
-  assert.deepEqual(amountsIn(receiptModel(ready, { cfg: testnet, route: T["duskevm-withdrawal"], url }).actionFee), ["≤0.051 DUSK"]);
-  // Known: 50M plus what the withdrawal asks for.
-  assert.deepEqual(amountsIn(receiptModel({ ...ready, withdrawalGas: "9000000" }, { cfg: testnet, route: T["duskevm-withdrawal"], url }).actionFee), ["≤0.059 DUSK"]);
+  // Unknown yet: the bound (1M on top of 100M).
+  assert.deepEqual(amountsIn(receiptModel(ready, { cfg: testnet, route: T["duskevm-withdrawal"], url }).actionFee), ["≤0.101 DUSK"]);
+  // Known: 100M plus what the withdrawal asks for.
+  assert.deepEqual(amountsIn(receiptModel({ ...ready, withdrawalGas: "9000000" }, { cfg: testnet, route: T["duskevm-withdrawal"], url }).actionFee), ["≤0.109 DUSK"]);
 });
 
 test("a row in My transfers writes its amount as wallets do, with every digit on hover", () => {
@@ -944,14 +944,14 @@ test("everything in the card that follows balances is a region the page refreshe
 test("a proof's review says what it costs and moves no DUSK, and whom the withdrawal pays; a claim, where the DUSK goes", () => {
   const amountLux = 1_008n * 10n ** 9n;
   const other = { destination: testnet.service.account };
-  // The withdrawal, whom it pays in full, and that proving moves none of it; the proof's fee, up to 0.051 DUSK, and the claim 7 days after, each in its row. Paying another account than Dusk Wallet's says so.
-  const prove = actionLead("prove", other, { account: ACCOUNT, amountLux, maturity: 604_800, maxLux: 51_000_000n, name: "alice.dusk" });
+  // The withdrawal, whom it pays in full, and that proving moves none of it; the proof's fee, up to 0.101 DUSK, and the claim 7 days after, each in its row. Paying another account than Dusk Wallet's says so.
+  const prove = actionLead("prove", other, { account: ACCOUNT, amountLux, maturity: 604_800, maxLux: 101_000_000n, name: "alice.dusk" });
   assert.equal(prove.amount, "1,008");
   assert.equal(prove.payee, other.destination);
   assert.deepEqual(amountsIn(prove.line), []);
   assert.match(prove.line, MOVES_NO_DUSK);
   assert.doesNotMatch(`${prove.label} ${prove.line}`, PAYS_OUT);
-  assert.deepEqual(prove.rows.map((row) => [row.label, amountsIn(row.value)]), [["Network fee", ["≤0.051 DUSK"]], ["When", []]]);
+  assert.deepEqual(prove.rows.map((row) => [row.label, amountsIn(row.value)]), [["Network fee", ["≤0.101 DUSK"]], ["When", []]]);
   assert.match(prove.rows[1].value, exactly("7 days"));
   assert.match(prove.notYours, /\bnot\b/iu);
   // Once the request is ready, the date a proof made now can be claimed from, exactly; an estimated one is said apart from a sure one.
@@ -961,10 +961,10 @@ test("a proof's review says what it costs and moves no DUSK, and whom the withdr
   for (const exact of [true, false]) assert.match(claimFrom(exact), exactly("9 Nov, 03:20 CET"));
   assert.doesNotMatch(claimFrom(true), ESTIMATE);
   assert.match(claimFrom(false), ESTIMATE);
-  const claim = actionLead("finalize", { destination: ACCOUNT }, { account: ACCOUNT, amountLux, maxLux: 51_000_000n });
+  const claim = actionLead("finalize", { destination: ACCOUNT }, { account: ACCOUNT, amountLux, maxLux: 101_000_000n });
   assert.deepEqual([claim.amount, claim.chain, claim.notYours, claim.payee], ["1,008", "dusk", "", ACCOUNT]);
   assert.doesNotMatch(claim.line, MOVES_NO_DUSK);
-  assert.deepEqual(claim.rows.map((row) => [row.label, amountsIn(row.value)]), [["Network fee", ["≤0.051 DUSK"]]]);
+  assert.deepEqual(claim.rows.map((row) => [row.label, amountsIn(row.value)]), [["Network fee", ["≤0.101 DUSK"]]]);
   assert.match(actionLead("finalize", other, { account: ACCOUNT, amountLux, maxLux: 1n }).notYours, /\bnot\b/iu);
   // The proof's review: the withdrawal under its own label, whom it pays in full, its fee in its own field, that it moves no DUSK; and that another account gets the DUSK.
   const sheet = reviewSheet({
@@ -976,21 +976,21 @@ test("a proof's review says what it costs and moves no DUSK, and whom the withdr
   const payee = textOf(partsOf(sheet, "w")[0]);
   assert.ok(payee.split(" ").includes(other.destination), payee);
   assert.match(payee, MOVES_NO_DUSK);
-  assert.deepEqual(amountsIn(fieldOf(sheet, "Network fee").text), ["≤0.051 DUSK"]);
+  assert.deepEqual(amountsIn(fieldOf(sheet, "Network fee").text), ["≤0.101 DUSK"]);
   assert.match(textOf(sheet), MOVES_NO_DUSK);
   assert.doesNotMatch(textOf(sheet), PAYS_OUT);
   assert.ok(textOf(sheet).includes(prove.notYours), sheet);
 });
 
 test("a Dusk review's fees and balance check follow the price its request was built with", () => {
-  const reads = { duskBalance: 106_000_000n, gasPrice: 1n };
+  const reads = { duskBalance: 130_000_000n, gasPrice: 1n };
   const context = { amount: "0.1", cfg: testnet, destination: EVM, duskAccount: ACCOUNT, evm: { account: EVM }, reads };
-  // 0.1 DUSK and a fee of up to 0.005 fit in 0.106; at a doubled price, they don't.
+  // 0.1 DUSK and the 0.03 fee fit exactly at 0.13. Doubling the price puts it over budget.
   const asRead = pricedReview(T["duskevm-deposit"], { ...context, gasPrice: 1n });
   assert.equal(asRead.checks[0].ok, true);
   const risen = pricedReview(T["duskevm-deposit"], { ...context, gasPrice: 2n });
   assert.equal(risen.checks[0].ok, false);
-  assert.deepEqual(amountsIn(risen.feeRows.find((row) => row.key === "fee").value), ["≤0.01 DUSK"]);
+  assert.deepEqual(amountsIn(risen.feeRows.find((row) => row.key === "fee").value), ["≤0.06 DUSK"]);
 });
 
 test("the footer links the terms of use and privacy policy, and names no one as running the bridge", () => {
@@ -1048,15 +1048,15 @@ test("the card, its quote, the review, the receipt and the transfer quote one fe
   const route = T["duskevm-withdrawal"];
   const withdrawalGas = 519_542n;
   // Before the withdrawal exists: the card's route row, both Dusk steps as one figure, and its quote, a step each.
-  assert.deepEqual(amountsIn(routeLine(route, testnet, { gasPrice })), ["≤0.204 DUSK"]);
+  assert.deepEqual(amountsIn(routeLine(route, testnet, { gasPrice })), ["≤0.404 DUSK"]);
   const form = buildQuote(route, "1", { balance: null, cfg: testnet, gasPrice });
-  assert.deepEqual(amountsIn(form.rows.find((row) => row.key === "fee-dusk").value), ["≤0.102 DUSK"]);
+  assert.deepEqual(amountsIn(form.rows.find((row) => row.key === "fee-dusk").value), ["≤0.202 DUSK"]);
   // Once it exists, with its own gas: the card, the receipt, and the review's request.
   const entry = { amountLux: "1000000000", hash: `0x${"0c".repeat(32)}`, id: "w", routeId: route.id, sourceAt: Date.UTC(2026, 9, 1), stage: "ready_to_prove", status: "pending", withdrawalGas: withdrawalGas.toString() };
-  assert.deepEqual(amountsIn(receiptModel(entry, { cfg: testnet, gasPrice, route, url: "https://bridge.example/#/transfer/w" }).actionFee), ["≤0.102 DUSK"]);
+  assert.deepEqual(amountsIn(receiptModel(entry, { cfg: testnet, gasPrice, route, url: "https://bridge.example/#/transfer/w" }).actionFee), ["≤0.202 DUSK"]);
   const request = withdrawalGasLimit(withdrawalGas) * gasPrice;
   assert.equal(request, withdrawalStepMax({ gasPrice, withdrawalGas }));
-  for (const kind of ["prove", "finalize"]) assert.deepEqual(amountsIn(actionLead(kind, entry, { maxLux: request }).rows.find((row) => row.key === "fee").value), ["≤0.102 DUSK"]);
+  for (const kind of ["prove", "finalize"]) assert.deepEqual(amountsIn(actionLead(kind, entry, { maxLux: request }).rows.find((row) => row.key === "fee").value), ["≤0.202 DUSK"]);
 });
 
 test("a Dusk recipient handed over in the link is shown by its account, and said apart where it isn't the connected one", () => {
@@ -1183,12 +1183,12 @@ test("a review shows the fees as one figure, whom it pays in full, and folds the
   // In view: the fees as one figure, the bridge's and the network's both steps' most, and whom it pays in full.
   const fees = fieldOf(sheet, "Fees");
   assert.ok(fees.shown);
-  assert.deepEqual(amountsIn(fees.text), ["≤16.884 DUSK"]);
+  assert.deepEqual(amountsIn(fees.text), ["≤16.956 DUSK"]);
   assert.ok(textOf(sheet).split(" ").includes(EVM), sheet);
   // Under Details: the split, each fee in its own field, one figure each: the network's at its most.
   for (const label of ["Bridge fee", "Network fee"]) assert.equal(fieldOf(sheet, label).shown, false, label);
   const [split] = partsOf(sheet, "wl-more");
-  assert.deepEqual(fieldsOf(split).map((field) => [field.label, field.text]), [["Bridge fee", "16.876 DUSK"], ["Network fee", "up to 0.008 DUSK"]]);
+  assert.deepEqual(fieldsOf(split).map((field) => [field.label, field.text]), [["Bridge fee", "16.876 DUSK"], ["Network fee", "up to 0.08 DUSK"]]);
   // The amount is in EURd and the fees in DUSK: no total adds them.
   assert.deepEqual(fieldsOf(sheet).filter((field) => field.label === "Total"), []);
 });
@@ -1201,18 +1201,18 @@ test("a review in DUSK shows the total Dusk Wallet asks for where it isn't the a
       steps: [{ current: true, ready: true }], sub: "",
     });
   const byRoute = (id) => buildRoutes(testnet).find((each) => each.id === id);
-  // 1 DUSK to Sepolia: the bridge fee on top, 16.876 DUSK, and the network fee at its most: 17.881 DUSK leaves, in view.
+  // 1 DUSK to Sepolia: the bridge fee on top, 16.876 DUSK, and the network fee at its most: 17.936 DUSK leaves, in view.
   const dusk = byRoute("dusk-to-sepolia");
   const native = sheetFor(dusk, buildQuote(dusk, "1", { balance: 20n * 10n ** 9n, cfg: testnet, gasPrice: 1n, hyperlane: { fee: 16_876_000_000n } }), EVM);
-  assert.deepEqual(["Fees", "Total"].map((label) => [fieldOf(native, label).shown, fieldOf(native, label).text]), [[true, "up to 16.881 DUSK"], [true, "up to 17.881 DUSK"]]);
+  assert.deepEqual(["Fees", "Total"].map((label) => [fieldOf(native, label).shown, fieldOf(native, label).text]), [[true, "up to 16.936 DUSK"], [true, "up to 17.936 DUSK"]]);
   // 50 DUSK to the bridge's account: its fee comes from the amount, so what leaves is the amount and the network fee.
   const service = T["service-transfer"];
   const payout = sheetFor(service, buildQuote(service, "50", { balance: 100n * 10n ** 9n, cfg: testnet, gasPrice: 1n }), EVM);
-  assert.deepEqual(["Fees", "Total"].map((label) => [fieldOf(payout, label).shown, fieldOf(payout, label).text]), [[true, "up to 0.1025 DUSK 0.1 DUSK of it from the amount"], [true, "up to 50.0025 DUSK"]]);
+  assert.deepEqual(["Fees", "Total"].map((label) => [fieldOf(payout, label).shown, fieldOf(payout, label).text]), [[true, "up to 0.108 DUSK 0.1 DUSK of it from the amount"], [true, "up to 50.008 DUSK"]]);
   // To DuskEVM, what leaves is the amount and the fee in view: no total says it again.
   const deposit = T["duskevm-deposit"];
   const plain = sheetFor(deposit, buildQuote(deposit, "1", { balance: 20n * 10n ** 9n, cfg: testnet, gasPrice: 1n }), EVM);
-  assert.equal(fieldOf(plain, "Network fee").text, "up to 0.005 DUSK");
+  assert.equal(fieldOf(plain, "Network fee").text, "up to 0.03 DUSK");
   assert.deepEqual(fieldsOf(plain).filter((field) => field.label === "Total"), []);
 });
 
@@ -1265,15 +1265,15 @@ test("on a wide screen a review sets its reference beside it, open, and says not
   assert.deepEqual(fieldsOf(main).map((field) => [field.label, field.text]), [
     ["You send", "1 DUSK"],
     ["You receive", "1 DUSK"],
-    ["Fees", "up to 16.881 DUSK"],
-    ["Total", "up to 17.881 DUSK"],
+    ["Fees", "up to 16.936 DUSK"],
+    ["Total", "up to 17.936 DUSK"],
     ["Arrives", "~20 s"],
   ]);
   assert.ok(textOf(main).split(" ").includes(EVM));
   assert.deepEqual(warningsOf(main).map((text) => FEE_OVER.test(text)), [true]);
   assert.deepEqual(fieldsOf(side).map((field) => [field.label, field.text]), [
     ["Bridge fee", "16.876 DUSK on top of the amount"],
-    ["Network fee", "up to 0.005 DUSK"],
+    ["Network fee", "up to 0.06 DUSK"],
     ["Method", "transfer_remote"],
     ["Contract", "979fb7…ee5a0b"],
     ["Destination", "Sepolia, Hyperlane domain 11155111"],
@@ -1315,13 +1315,13 @@ test("the card's route line opens on the fees' split, each fee one figure, and t
   const eurd = byRoute("dusk-to-sepolia-eurd");
   assert.deepEqual(fold(eurd, buildQuote(eurd, "1", { balance: 20n * 10n ** 9n, cfg: testnet, gasPrice: 1n, hyperlane: { allowance: 0n, fee: 16_876_000_000n, tokenBalance: 10n ** 9n } })), [
     ["Bridge fee", "16.876 DUSK"],
-    ["Network fee", "up to 0.008 DUSK"],
+    ["Network fee", "up to 0.08 DUSK"],
   ]);
   const dusk = byRoute("dusk-to-sepolia");
   assert.deepEqual(fold(dusk, buildQuote(dusk, "1", { balance: 20n * 10n ** 9n, cfg: testnet, gasPrice: 1n, hyperlane: { fee: 16_876_000_000n } })), [
     ["Bridge fee", "16.876 DUSK on top of the amount"],
-    ["Network fee", "up to 0.005 DUSK"],
-    ["Total", "up to 17.881 DUSK"],
+    ["Network fee", "up to 0.06 DUSK"],
+    ["Total", "up to 17.936 DUSK"],
   ]);
 });
 

@@ -114,8 +114,8 @@ test("a DuskEVM deposit carries the typed recipient, its own gas and a label", a
   assert.equal(params.fnName, "depositETHToWithValue");
   assert.equal(params.deposit, "100000000");
   assert.equal(params.privacy, "public");
-  // 5M gas at the node's price, not the wallet's 500M contract-call default.
-  assert.deepEqual(params.gas, { limit: "5000000", price: "1" });
+  // 30M gas at the node's price, not the wallet's 500M contract-call default.
+  assert.deepEqual(params.gas, { limit: "30000000", price: "1" });
   // Read as a deposit to the deployment's bridge: it forwards DuskEVM's SDK
   // default, 200,000 gas, to its call there.
   const args = decodeBridgeCall(config.network, { args: params.fnArgs, contractId: params.contractId, fnName: params.fnName });
@@ -133,7 +133,7 @@ test("with the node, a Dusk → BSC test chain transfer carries the gas the quot
   await submitServiceTransfer({ amountLux: 2_000_000_000n, destination: TYPED, node });
 
   const [{ params }] = wallet.sent;
-  assert.deepEqual(params.gas, { limit: "2500000", price: "1" });
+  assert.deepEqual(params.gas, { limit: "8000000", price: "1" });
   assert.equal(params.memo, getAddress(TYPED));
 });
 
@@ -146,8 +146,8 @@ test("a deposit or transfer is priced at the gas price its page quoted, not at o
   await submitServiceTransfer({ amountLux: 2_000_000_000n, destination: TYPED, gasPrice: 1n, node: moved });
 
   assert.deepEqual(wallet.sent.map(({ params }) => params.gas), [
-    { limit: "5000000", price: "1" },
-    { limit: "2500000", price: "1" },
+    { limit: "30000000", price: "1" },
+    { limit: "8000000", price: "1" },
   ]);
 });
 

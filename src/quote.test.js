@@ -39,15 +39,15 @@ test("a deposit quote shows the fee as a maximum, in DUSK", () => {
   assert.deepEqual(rows(quote), {
     // DuskEVM testnet's configured time, until the chain's own is read.
     arrives: "~1 min",
-    fee: "up to 0.005 DUSK",
+    fee: "up to 0.03 DUSK",
     receive: "25 DUSK on DuskEVM",
     send: "25 DUSK",
   });
   assert.equal(quote.error, "");
   // Max leaves room for the fee at its limit.
-  assert.equal(quote.maxLux, 1_483_920_000_000n - 5_000_000n);
+  assert.equal(quote.maxLux, 1_483_920_000_000n - 30_000_000n);
   // The fee follows the node's price.
-  assert.match(rows(buildQuote(routes["duskevm-deposit"], "25", { cfg, gasPrice: 3n })).fee, /^up to 0\.015 DUSK/u);
+  assert.match(rows(buildQuote(routes["duskevm-deposit"], "25", { cfg, gasPrice: 3n })).fee, /^up to 0\.09 DUSK/u);
 });
 
 test("the bridge fee comes off what arrives, and a send at or under it is refused", () => {
@@ -60,10 +60,10 @@ test("the bridge fee comes off what arrives, and a send at or under it is refuse
   assert.equal(buildQuote(routes["service-transfer"], "5", { balance: 10_000_000_000n, cfg, gasPrice: 1n }).insufficient, undefined);
   // Paid out as the chain's own DUSK token.
   assert.equal(rows(quote).receive, "49.9 BEP20 DUSK on BSC test chain");
-  assert.equal(rows(quote).fee, "up to 0.0025 DUSK");
+  assert.equal(rows(quote).fee, "up to 0.008 DUSK");
   // What leaves the account, as Dusk Wallet asks for it: the amount and the network fee, the bridge's taken from the amount.
-  assert.equal(rows(quote).total, "up to 50.0025 DUSK");
-  assert.deepEqual([quote.fees.label, quote.fees.value, quote.fees.detail], ["Fees", "up to 0.1025 DUSK", "0.1 DUSK of it from the amount"]);
+  assert.equal(rows(quote).total, "up to 50.008 DUSK");
+  assert.deepEqual([quote.fees.label, quote.fees.value, quote.fees.detail], ["Fees", "up to 0.108 DUSK", "0.1 DUSK of it from the amount"]);
   // The time the network's file gives this payout (60 seconds) is quoted.
   assert.equal(rows(quote).arrives, "~1 min");
   // Cleared, none is quoted.
@@ -74,7 +74,7 @@ test("the bridge fee comes off what arrives, and a send at or under it is refuse
   assert.equal(buildQuote(routes["service-transfer"], "0.100000001", { cfg }).error, "");
   assert.match(
     buildQuote(routes["service-transfer"], "100", { balance: 100n * DUSK, cfg, gasPrice: 1n }).error,
-    /^That's more than you have after the network fee\. You can send up to 99\.9975 DUSK\./u,
+    /^That's more than you have after the network fee\. You can send up to 99\.992 DUSK\./u,
   );
 });
 
@@ -172,17 +172,17 @@ test("a withdrawal quotes its DuskEVM step and the two Dusk steps after it", () 
   });
   assert.deepEqual(rows(quote), {
     fee: "up to 0.0274 DUSK",
-    "fee-dusk": "up to 0.051 DUSK each",
+    "fee-dusk": "up to 0.101 DUSK each",
     receive: "200 DUSK on Dusk",
     send: "200 DUSK on DuskEVM",
   });
-  // A proof and a claim share one limit, 50M plus the withdrawal's own gas
+  // A proof and a claim share one limit, 100M plus the withdrawal's own gas
   // and at least a 1M bound, so each step reads the same "up to" everywhere.
   const known = routeDuskFees(routes["duskevm-withdrawal"], { gasPrice: 1n, withdrawalGas: 519_542n });
-  assert.equal(known.claim.maxLux, 51_000_000n);
-  assert.equal(known.prove.maxLux, 51_000_000n);
-  assert.equal(routeDuskFees(routes["duskevm-withdrawal"], { gasPrice: 1n }).claim.maxLux, 51_000_000n);
-  assert.equal(routeDuskFees(routes["duskevm-withdrawal"], { gasPrice: 2n, withdrawalGas: 9_000_000n }).prove.maxLux, 118_000_000n);
+  assert.equal(known.claim.maxLux, 101_000_000n);
+  assert.equal(known.prove.maxLux, 101_000_000n);
+  assert.equal(routeDuskFees(routes["duskevm-withdrawal"], { gasPrice: 1n }).claim.maxLux, 101_000_000n);
+  assert.equal(routeDuskFees(routes["duskevm-withdrawal"], { gasPrice: 2n, withdrawalGas: 9_000_000n }).prove.maxLux, 218_000_000n);
 
   // Without DuskEVM's gas price there's no Max, and the whole balance is too much.
   const unpriced = { balance: 312n * 10n ** 18n, cfg, evmGas: { priceWei: null, withdraw: 138_439n }, gasPrice: 1n };
@@ -271,15 +271,15 @@ test("DUSK to Sepolia pays the route's own quote and the network fee on top, in 
   assert.deepEqual(rows(quote), {
     arrives: "~20 s",
     bridge: "16.876 DUSK | on top of the amount",
-    fee: "up to 0.005 DUSK",
+    fee: "up to 0.06 DUSK",
     receive: "1 DUSK on Sepolia",
     send: "1 DUSK",
-    total: "up to 17.881 DUSK",
+    total: "up to 17.936 DUSK",
   });
   // Max leaves the bridge fee and the network fee at its limit.
-  assert.equal(quote.maxLux, 20n * DUSK - BRIDGE_FEE - 5_000_000n);
+  assert.equal(quote.maxLux, 20n * DUSK - BRIDGE_FEE - 60_000_000n);
   const over = buildQuote(route, "4", { balance: 20n * DUSK, cfg, gasPrice: 1n, hyperlane: { fee: BRIDGE_FEE } });
-  assert.deepEqual([over.insufficient, over.error], [true, "That's more than you have after the fees. You can send up to 3.119 DUSK."]);
+  assert.deepEqual([over.insufficient, over.error], [true, "That's more than you have after the fees. You can send up to 3.064 DUSK."]);
   // Before the route's quote is read, no fee is guessed: a dash, and no Max.
   const unread = buildQuote(route, "1", { balance: 20n * DUSK, cfg, gasPrice: 1n });
   assert.deepEqual([rows(unread).bridge, unread.maxLux, rows(unread).total], ["— | on top of the amount", null, undefined]);
@@ -292,18 +292,18 @@ test("EURd to Sepolia approves the route first where it can't take the amount, a
   assert.deepEqual(rows(quote), {
     arrives: "~20 s",
     bridge: "16.876 DUSK",
-    fee: "up to 0.008 DUSK",
+    fee: "up to 0.08 DUSK",
     receive: "10 EURd on Sepolia",
     send: "10 EURd",
   });
-  assert.deepEqual([quote.steps, quote.maxLux, quote.bridgeFeeLux, quote.gasMaxLux], [2, 49_805_396_789n, BRIDGE_FEE, 8_000_000n]);
+  assert.deepEqual([quote.steps, quote.maxLux, quote.bridgeFeeLux, quote.gasMaxLux], [2, 49_805_396_789n, BRIDGE_FEE, 80_000_000n]);
   // An approval that covers it: one step.
   assert.equal(buildQuote(route, "10", { ...ctx, hyperlane: { ...ctx.hyperlane, allowance: 10_000_000n } }).steps, 1);
   // More than it holds, or too little DUSK for the fees.
   const more = buildQuote(route, "50000", ctx);
   assert.deepEqual([more.insufficient, more.short, more.error], [true, undefined, "That's more than the 49,805.396789 EURd you have."]);
   const poor = buildQuote(route, "10", { ...ctx, balance: 10n * DUSK });
-  assert.deepEqual([poor.insufficient, poor.short, poor.error], [true, "DUSK", "The fees take up to 16.884 DUSK, more than the 10 DUSK you have."]);
+  assert.deepEqual([poor.insufficient, poor.short, poor.error], [true, "DUSK", "The fees take up to 16.956 DUSK, more than the 10 DUSK you have."]);
 });
 
 test("from Sepolia, one call pays the token's delivery fee as its value, in ETH", () => {
@@ -367,16 +367,16 @@ test("a bridge fee larger than the amount sent is noted, and blocks nothing", ()
 test("each quote gives its fees as one figure, for the review to show, with their split behind it", () => {
   const fees = (route, amount, extra = {}) => buildQuote(routes[route] ?? byId[route], amount, { balance: 2_000n * DUSK, cfg, gasPrice: 1n, ...extra }).fees;
   // One network fee: as it is.
-  assert.deepEqual(fees("duskevm-deposit", "25"), { key: "fees", label: "Network fee", value: "up to 0.005 DUSK" });
+  assert.deepEqual(fees("duskevm-deposit", "25"), { key: "fees", label: "Network fee", value: "up to 0.03 DUSK" });
   // The bridge's fee and the network's, summed; the bridge's taken from the amount, as said.
-  assert.deepEqual(fees("service-transfer", "50"), { detail: "0.1 DUSK of it from the amount", key: "fees", label: "Fees", value: "up to 0.1025 DUSK" });
+  assert.deepEqual(fees("service-transfer", "50"), { detail: "0.1 DUSK of it from the amount", key: "fees", label: "Fees", value: "up to 0.108 DUSK" });
   // DUSK to Sepolia: both in DUSK.
-  assert.deepEqual(fees("dusk-to-sepolia", "1", { hyperlane: { fee: BRIDGE_FEE } }), { key: "fees", label: "Fees", value: "up to 16.881 DUSK" });
+  assert.deepEqual(fees("dusk-to-sepolia", "1", { hyperlane: { fee: BRIDGE_FEE } }), { key: "fees", label: "Fees", value: "up to 16.936 DUSK" });
   assert.equal(fees("dusk-to-sepolia", "1", { hyperlane: {} }).value, "—");
   // From Sepolia: both in ETH, the network's once its gas is read.
   const evm = { deliveryFeeWei: 500_000_000_000_000n, gas: 1n, gasCoinWei: 10n ** 18n, priceWei: 50_000_000_000_000n };
   assert.equal(fees("sepolia-to-dusk", "1", { balance: DUSK, evm }).value, "~0.00055 ETH");
   assert.equal(fees("sepolia-to-dusk", "1", { balance: DUSK, evm: { ...evm, gas: null } }).value, "~0.0005 ETH and the network fee");
   // A withdrawal: DuskEVM's now, then the most the proof and the claim cost on Dusk.
-  assert.equal(fees("duskevm-withdrawal", "200", { balance: 312n * 10n ** 18n, evmGas: DUSK_EVM_GAS }).value, "up to 0.0274 DUSK, then up to 0.102 DUSK on Dusk");
+  assert.equal(fees("duskevm-withdrawal", "200", { balance: 312n * 10n ** 18n, evmGas: DUSK_EVM_GAS }).value, "up to 0.0274 DUSK, then up to 0.202 DUSK on Dusk");
 });
