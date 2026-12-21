@@ -1,6 +1,6 @@
 // Chain state comes from the deployment's Dusk node, independently of the wallet.
 import { createDuskNode as createNode } from "@dusk-network/dusk-node";
-import { GAS_PRICE_MINIMUM, defaultGasPrice, parseTxHash } from "@dusk-network/primitives";
+import { GAS_PRICE_MINIMUM, U64_MAX, defaultGasPrice, parseJsonExact, parseTxHash } from "@dusk-network/primitives";
 
 /**
  * A Dusk transaction this page sent, once it's confirmed, as the step after
@@ -18,12 +18,46 @@ export async function confirmedOnDusk(node, hash, what, { tries = 30, wait = 3_0
   throw new Error(`The ${what} isn't confirmed yet. Check Dusk Wallet's activity, then review again.`);
 }
 
-export function createDuskNode({ url, fetch }) {
+// Until dusk-node and primitives publish feeSummary() and defaultGasPrice({ summary }).
+function feeSummaryStats(text) {
+  // The published exact parser quotes large bare integers. Check original JSON
+  // types as well so those cannot stand in for quoted u64/u128 fields.
+  const s = JSON.parse(text);
+  const exact = parseJsonExact(text, { numbersAsText: true, strictKeys: true });
+  const count = (n, token) => Number.isSafeInteger(n) && n >= 0 && String(n) === token;
+  const decimal = (n, max = U64_MAX) => typeof n === "string" && /^\d{1,39}$/.test(n) && BigInt(n) <= max;
+  const limits = s?.limits;
+  const prices = s?.gas_price;
+  if (
+    s?.version !== 1 || exact.version !== "1" ||
+    !decimal(s.tip_height) || !decimal(s.admission_height) ||
+    !count(s.eligible_count, exact.eligible_count) || !count(s.queued_count, exact.queued_count) ||
+    !decimal(s.eligible_gas, (1n << 128n) - 1n) || !count(s.eligible_bytes, exact.eligible_bytes) ||
+    !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) ||
+    !count(limits.block_transactions, exact.limits.block_transactions) || !count(limits.block_bytes, exact.limits.block_bytes) ||
+    (prices !== null && !["min", "median", "p50", "p75", "p90", "max", "average"].every((key) => decimal(prices?.[key])))
+  ) throw new Error("Invalid fee summary");
+
+  const fits = s.eligible_count < limits.block_transactions &&
+    BigInt(s.eligible_gas) < BigInt(limits.block_gas) && s.eligible_bytes < limits.block_bytes;
+  return { fits, median: prices?.median ?? null, minimum: limits.min_gas_price };
+}
+
+export function createDuskNode({ url, fetch = globalThis.fetch }) {
   const node = createNode({ fetch, timeoutMs: 60_000, url });
 
   // Quote the same price as Dusk Wallet, including its fallback on a failed read.
   async function networkGas() {
     try {
+      const response = await fetch(`${node.url}/on/node/fee-summary`, { method: "POST", signal: AbortSignal.timeout(10_000) });
+      if (response.ok) {
+        const { fits, median, minimum } = feeSummaryStats(await response.text());
+        const { busy, price } = defaultGasPrice({ minimum, median: fits ? null : median });
+        return { busy, price };
+      }
+      await response.body?.cancel();
+      if (![404, 405, 501].includes(response.status)) return { busy: false, price: GAS_PRICE_MINIMUM };
+
       const { mempoolTxs } = await node.query("query { mempoolTxs { gasPrice gasLimit } }");
       const { busy, price } = defaultGasPrice({ mempool: mempoolTxs });
       return { busy, price };
