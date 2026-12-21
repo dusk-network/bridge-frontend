@@ -1,6 +1,6 @@
 // Chain state comes from the deployment's Dusk node, independently of the wallet.
 import { createDuskNode as createNode } from "@dusk-network/dusk-node";
-import { GAS_PRICE_MINIMUM, U64_MAX, defaultGasPrice, parseJsonExact, parseTxHash } from "@dusk-network/primitives";
+import { GAS_PRICE_CEILING_TIMES, GAS_PRICE_MINIMUM, U64_MAX, defaultGasPrice, parseJsonExact, parseTxHash } from "@dusk-network/primitives";
 
 /**
  * A Dusk transaction this page sent, once it's confirmed, as the step after
@@ -25,7 +25,7 @@ function feeSummaryStats(text) {
   const s = JSON.parse(text);
   const exact = parseJsonExact(text, { numbersAsText: true, strictKeys: true });
   const count = (n, token) => Number.isSafeInteger(n) && n >= 0 && String(n) === token;
-  const decimal = (n, max = U64_MAX) => typeof n === "string" && /^\d{1,39}$/.test(n) && BigInt(n) <= max;
+  const decimal = (n, max = U64_MAX) => typeof n === "string" && /^(?:0|[1-9]\d{0,38})$/.test(n) && BigInt(n) <= max;
   const limits = s?.limits;
   const prices = s?.gas_price;
   if (
@@ -33,8 +33,9 @@ function feeSummaryStats(text) {
     !decimal(s.tip_height) || !decimal(s.admission_height) ||
     !count(s.eligible_count, exact.eligible_count) || !count(s.queued_count, exact.queued_count) ||
     !decimal(s.eligible_gas, (1n << 128n) - 1n) || !count(s.eligible_bytes, exact.eligible_bytes) ||
-    !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) ||
+    !decimal(limits?.min_gas_price) || !decimal(limits.block_gas) || limits.block_gas === "0" ||
     !count(limits.block_transactions, exact.limits.block_transactions) || !count(limits.block_bytes, exact.limits.block_bytes) ||
+    limits.block_transactions === 0 || limits.block_bytes === 0 ||
     (prices !== null && !["min", "median", "p50", "p75", "p90", "max", "average"].every((key) => decimal(prices?.[key])))
   ) throw new Error("Invalid fee summary");
 
@@ -49,14 +50,24 @@ export function createDuskNode({ url, fetch = globalThis.fetch }) {
   // Quote the same price as Dusk Wallet, including its fallback on a failed read.
   async function networkGas() {
     try {
-      const response = await fetch(`${node.url}/on/node/fee-summary`, { method: "POST", signal: AbortSignal.timeout(10_000) });
-      if (response.ok) {
+      const signal = AbortSignal.timeout(10_000);
+      let response;
+      try {
+        response = await fetch(`${node.url}/on/node/fee-summary`, { method: "POST", signal });
+      } catch (error) {
+        // A legacy proxy's 501 without CORS headers looks like a network failure.
+        if (error?.name !== "TypeError" || signal.aborted) throw error;
+      }
+      if (response?.ok) {
         const { fits, median, minimum } = feeSummaryStats(await response.text());
-        const { busy, price } = defaultGasPrice({ minimum, median: fits ? null : median });
+        // The published helper raises a ceiling below its minimum. Bound the node first.
+        const ceiling = GAS_PRICE_MINIMUM * GAS_PRICE_CEILING_TIMES;
+        if (BigInt(minimum) > ceiling) return { busy: true, price: ceiling };
+        const { busy, price } = defaultGasPrice({ ceiling, minimum, median: fits ? null : median });
         return { busy, price };
       }
-      await response.body?.cancel();
-      if (![404, 405, 501].includes(response.status)) return { busy: false, price: GAS_PRICE_MINIMUM };
+      await response?.body?.cancel();
+      if (response && ![404, 405, 501].includes(response.status)) return { busy: false, price: GAS_PRICE_MINIMUM };
 
       const { mempoolTxs } = await node.query("query { mempoolTxs { gasPrice gasLimit } }");
       const { busy, price } = defaultGasPrice({ mempool: mempoolTxs });
