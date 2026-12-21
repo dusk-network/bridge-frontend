@@ -108,7 +108,7 @@ test("a transfer to Dusk the route holds needs its account's claim, there and in
   assert.deepEqual(steps(model), [["sent", "done"], ["arrived", "done"], ["claim", "turn"]]);
   const { blocked, command, failure, kind, quiet } = model.view.action;
   assert.deepEqual({ blocked, command, failure, kind, quiet }, { blocked: "", command: "escrow-claim", failure: "", kind: "claim", quiet: false });
-  assert.deepEqual(amountsIn(model.actionFee), ["≤0.003 DUSK"]);
+  assert.deepEqual(amountsIn(model.actionFee), ["≤0.035 DUSK"]);
   // Nothing comes by itself: it isn't offered to be told when it arrives.
   assert.equal(model.arrives, false);
   // Field by field, under Details: the bridge fee and the network fee in ETH. What's sent and held for the claim is the title's.
@@ -129,7 +129,7 @@ test("a transfer to Dusk the route holds needs its account's claim, there and in
   assert.deepEqual(Object.entries(groupTransfers([HELD], routeOf, OTHER)).filter(([, list]) => list.length).map(([key]) => key), ["other"]);
   const forOther = receipt(HELD, { own: { account: OTHER, name: "" } });
   assert.equal(forOther.view.action.quiet, true);
-  assert.deepEqual(amountsIn(forOther.actionFee), ["≤0.08 DUSK"]);
+  assert.deepEqual(amountsIn(forOther.actionFee), ["≤0.12 DUSK"]);
 });
 
 test("a transfer to Dusk waits for a claim as soon as it's known to be the account's first, and once claimed, it arrived", () => {
@@ -157,9 +157,9 @@ test("a transfer to Dusk waits for a claim as soon as it's known to be the accou
 
 test("a Hyperlane route's row and checks say its time, its fees' coin, and the first transfer's claim", () => {
   // Its fees as one figure: the bridge's and the most the network's can be, in DUSK.
-  const dusk = routeLine(byId["dusk-to-sepolia"], cfg, { quote: { bridgeFeeLux: 16_876_000_000n, gasMaxLux: 5_000_000n } });
+  const dusk = routeLine(byId["dusk-to-sepolia"], cfg, { quote: { bridgeFeeLux: 16_876_000_000n, gasMaxLux: 60_000_000n } });
   assert.match(dusk, exactly("~20 s"));
-  assert.deepEqual(amountsIn(dusk), ["≤16.881 DUSK"]);
+  assert.deepEqual(amountsIn(dusk), ["≤16.936 DUSK"]);
   // Before its fee is read, the coin it's paid in.
   assert.match(routeLine(byId["dusk-to-sepolia-eurd"], cfg), exactly("DUSK"));
   assert.match(routeLine(byId["sepolia-to-dusk-usdd"], cfg), exactly("~1 min"));
@@ -178,7 +178,7 @@ test("a Hyperlane route's row and checks say its time, its fees' coin, and the f
   assert.match(textOf(checks[2].html), exactly("USDd"));
   assert.match(textOf(checks[2].html), CLAIMED);
   assert.doesNotMatch(textOf(checks[2].html), AUTOMATIC);
-  assert.deepEqual(amountsIn(checks[2].html), ["≤0.003 DUSK"]);
+  assert.deepEqual(amountsIn(checks[2].html), ["≤0.035 DUSK"]);
   // An account the route pays already: no claim to mention.
   const paid = reviewChecks(route, { cfg, destination: ACCOUNT, duskAccount: ACCOUNT, evm: { account: EVM }, quote, reads: { hyperlane: { registered: true } } });
   assert.equal(paid.some((check) => CLAIMED.test(textOf(check.html))), false);
@@ -192,7 +192,7 @@ test("a Hyperlane route's row and checks say its time, its fees' coin, and the f
     outChecks.map((check) => [check.ok, Boolean(check.note), amountsIn(check.html)]),
     [
       [true, false, ["49,805.396789 EURd"]],
-      [true, false, ["≤16.881 DUSK", "20 DUSK"]],
+      [true, false, ["≤16.936 DUSK", "20 DUSK"]],
       [true, true, ["20 EURd"]],
     ],
   );

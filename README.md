@@ -417,28 +417,25 @@ A route whose time isn't known on this network shows none.
 
 ## Gas
 
-Dusk contract calls ask the wallet for their own limit at the price Dusk
-Wallet starts from: 5M for a deposit, 50M plus the withdrawal's own gas for
-a proof or claim. A claim that would need more than `VITE_GAS_LIMIT_UPPER`
-isn't sent. A Hyperlane transfer takes 5M (it spends 2.13M to 2.22M), an
-approval 3M (1.84M), a claim of a route's escrow 3M (1.9M), and one for
-another account 80M, its key decoded on chain (about 59M), each refused
-where it's past `VITE_GAS_LIMIT_UPPER`. Transfers to the bridge account
-carry the wallet's public-transfer limit, 2.5M, at the same price. The quote
-shows each limit as "up to", as Dusk Wallet does.
+The quote shows each Dusk gas limit as an "up to" fee. A DuskEVM deposit
+uses a 30M limit. A proof and a claim each allow 100M plus the withdrawal's
+own gas, with at least 1M reserved for the relay. Hyperlane limits are 60M
+for a transfer, 20M for approval, 35M for a claim and 120M for a claim on
+another account's behalf. The bridge refuses withdrawal proofs, claims and
+Hyperlane calls above `VITE_GAS_LIMIT_UPPER` (1 billion by default).
+Transfers to the bridge account use the wallet's 8M public-transfer limit.
 
-That price is the wallets' one rule (`@dusk-network/primitives`,
-`defaultGasPrice`), read from what waits in the node's mempool
-(`mempoolTxs`): the network's minimum, 1 Lux, while it all fits in the next
-block, else its median, at most 5 Lux. It isn't the node's `gas-price`
-median, which one transaction waiting at a high price sets: Dusk Wallet
-calls a site's price of twice its own or more a high fee. The page asks the
-price it last read: the quote, the review and the request all use it, so
-each step shows one fee. Where the median is past the 5 Lux the price stops
-at, the network is busy (`busy`, from `defaultGasPrice`): what's signed on Dusk
-may wait, and the card, under its route line, and the review say "Network
-busy: this may take longer" in amber, as they say a bridge fee more than the
-amount. It blocks nothing.
+The node client allows 10 seconds per fee summary attempt and retries
+HTTP 429, 502, 503 and 504 twice. The page uses
+the legacy `mempoolTxs` query only if the endpoint is unsupported or
+unreachable. Other failures, including timeouts and malformed summaries,
+leave the price at 1 Lux. Dusk Wallet's `defaultGasPrice` uses the network
+minimum while the eligible transactions fit in the next block and considers
+the median once a block limit is reached. The price is capped at 5 Lux.
+The quote, review and wallet request use the same price. If the minimum
+or the applicable median exceeds the cap, the card and review warn that
+the network is busy and the transaction may take longer. The warning
+doesn't block signing.
 
 ## Configuration
 

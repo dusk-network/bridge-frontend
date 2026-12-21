@@ -34,7 +34,7 @@ test("DUSK to Sepolia deposits the amount and the route's quote, read as the req
       fee: FEE,
       fnArgs: `${"00".repeat(12)}${EVM.slice(2).toLowerCase()}a736aa0000000000${"00ca9a3b00000000"}`,
       fnName: "transfer_remote",
-      gas: { limit: "5000000", price: "1" },
+      gas: { limit: "60000000", price: "1" },
     },
   );
   // At the node's price where the page quoted none.
@@ -48,8 +48,8 @@ test("EURd to Sepolia deposits only the route's quote, and goes out only once th
   await assert.rejects(transfer(T.EURd, { allowance: 10_000_000n, held: 1n }), { message: "You have 0.000001 EURd, less than this transfer. Nothing was sent." });
   await assert.rejects(transfer(T.EURd, { allowance: 10_000_000n, paused: true }), { message: "EURd is paused on Dusk, so nothing was sent." });
   // The fee and the network fee at its limit are DUSK.
-  await assert.rejects(transfer(T.EURd, { allowance: 10_000_000n, balance: FEE + 4_999_999n }), { message: "It needs 16.881 DUSK, with its fees, and you have 16.880999999 DUSK. Nothing was sent." });
-  await transfer(T.EURd, { allowance: 10_000_000n, balance: FEE + 5_000_000n });
+  await assert.rejects(transfer(T.EURd, { allowance: 10_000_000n, balance: FEE + 59_999_999n }), { message: "It needs 16.936 DUSK, with its fees, and you have 16.935999999 DUSK. Nothing was sent." });
+  await transfer(T.EURd, { allowance: 10_000_000n, balance: FEE + 60_000_000n });
 });
 
 test("nothing is built for a transfer the chain would refuse: no amount, too much, a recipient that isn't 20 bytes, a route not as booked, a fee that moved", async () => {
@@ -63,7 +63,7 @@ test("nothing is built for a transfer the chain would refuse: no amount, too muc
   await assert.rejects(transfer(T.DUSK, { fee: FEE + 1n }, { reviewedFee: FEE }), { code: "FEE_CHANGED", fee: FEE + 1n, message: "Bridge fee is now 16.876000001 DUSK" });
   await transfer(T.DUSK, {}, { reviewedFee: FEE });
   // Not enough DUSK for what it deposits and the network fee.
-  await assert.rejects(transfer(T.DUSK, { balance: FEE + DUSK }, { amount: DUSK }), { message: /^It needs 17\.881 DUSK, with its fees, and you have 17\.876 DUSK\./u });
+  await assert.rejects(transfer(T.DUSK, { balance: FEE + DUSK }, { amount: DUSK }), { message: /^It needs 17\.936 DUSK, with its fees, and you have 17\.876 DUSK\./u });
 });
 
 test("an approval lets the route take exactly the amount, and only where the transfer after it can be paid", async () => {
@@ -72,25 +72,25 @@ test("an approval lets the route take exactly the amount, and only where the tra
   assert.equal(toHex(request.fnArgs), `40787d0100000000` + `02` + T.EURd.route + "00".repeat(208 - 41));
   // The bridge fee the transfer after it will pay, read with it: its review shows it.
   assert.equal(request.fee, FEE);
-  assert.deepEqual([request.contractId, request.fnName, request.gas.limit, "depositLux" in request], [T.EURd.token, "approve", "3000000", false]);
+  assert.deepEqual([request.contractId, request.fnName, request.gas.limit, "depositLux" in request], [T.EURd.token, "approve", "20000000", false]);
   // The approval, the transfer and the route's fee, at their limits.
   const approve = (patch, amount = 25_000_000n) => approveRequest({ amount, cfg, gasPrice: 1n, ...chain(patch), recipient: EVM, sender: SENDER, token: T.EURd });
-  await assert.rejects(approve({ balance: FEE + 7_999_999n }), { message: /^It needs 16\.884 DUSK, with its fees/u });
+  await assert.rejects(approve({ balance: FEE + 79_999_999n }), { message: /^It needs 16\.956 DUSK, with its fees/u });
   await assert.rejects(approve({ paused: true }), /paused/u);
   await assert.rejects(approve({}, 0n), { message: NOT_CARRIED });
 });
 
 test("an account claims its own escrow with claim_pending, and another claims it for it with claim_pending_for and its key", async () => {
   const own = await claimRequest({ account: SENDER, gasPrice: 1n, ...chain({ pending: 10_000_000n }), signer: SENDER, token: T.EURd });
-  assert.deepEqual([own.contractId, own.fnName, own.fnArgs.length, own.gas.limit, own.pending], [T.EURd.route, "claim_pending", 0, "3000000", 10_000_000n]);
+  assert.deepEqual([own.contractId, own.fnName, own.fnArgs.length, own.gas.limit, own.pending], [T.EURd.route, "claim_pending", 0, "35000000", 10_000_000n]);
   assert.equal(own.display.label, "Claim 10 EURd from the bridge");
   const forIt = await claimRequest({ account: SENDER, gasPrice: 1n, ...chain({ pending: 10_000_000n }), signer: OTHER, token: T.EURd });
-  assert.deepEqual([forIt.fnName, forIt.gas.limit], ["claim_pending_for", "80000000"]);
+  assert.deepEqual([forIt.fnName, forIt.gas.limit], ["claim_pending_for", "120000000"]);
   assert.deepEqual(forIt.fnArgs, Uint8Array.of(...accountToRawKey(SENDER), ...new Uint8Array(7)));
   await assert.rejects(claimRequest({ account: SENDER, gasPrice: 1n, ...chain(), signer: SENDER, token: T.EURd }), { message: NOTHING_TO_CLAIM });
   // Without DUSK for the fee, another account can claim it.
   await assert.rejects(claimRequest({ account: SENDER, gasPrice: 1n, ...chain({ balance: 0n, pending: 1n }), signer: SENDER, token: T.EURd }), {
-    message: "Your account has 0 DUSK, and the claim's fee can be up to 0.003 DUSK. Another Dusk account can claim it for you.",
+    message: "Your account has 0 DUSK, and the claim's fee can be up to 0.035 DUSK. Another Dusk account can claim it for you.",
   });
 });
 
@@ -116,7 +116,7 @@ test("Dusk Wallet gets the request the review showed, with its deposit, and show
       expected: { account: SENDER, chainId: "dusk:1" },
       fnArgs: `0x${toHex(request.fnArgs)}`,
       fnName: "transfer_remote",
-      gas: { limit: "5000000", price: "1" },
+      gas: { limit: "60000000", price: "1" },
       privacy: "public",
     },
   ]);
@@ -167,17 +167,17 @@ test("a claim of EURd or USDd isn't built while the token is paused: the route c
 
 test("no Hyperlane request asks the wallet for more gas than the deployment allows", async () => {
   const capped = (limit) => ({ ...cfg, gasLimitUpper: limit });
-  // A claim for another account takes 80M: not under a 50M ceiling. One's own, 3M, is.
+  // A claim for another account takes 120M: not under a 50M ceiling. One's own, 35M, is.
   await assert.rejects(claimRequest({ account: SENDER, cfg: capped(50_000_000n), gasPrice: 1n, ...chain({ pending: 1n }), signer: OTHER, token: T.EURd }), {
     message: "This claim needs more gas than the wallet allows, so it wasn't sent.",
   });
   await claimRequest({ account: SENDER, cfg: capped(50_000_000n), gasPrice: 1n, ...chain({ pending: 1n }), signer: SENDER, token: T.EURd });
-  await assert.rejects(transfer(T.DUSK, {}, { cfg: capped(4_999_999n) }), { message: "This transfer needs more gas than the wallet allows, so it wasn't sent." });
-  await assert.rejects(approveRequest({ amount: 1n, cfg: capped(2_000_000n), gasPrice: 1n, ...chain(), recipient: EVM, sender: SENDER, token: T.EURd }), {
+  await assert.rejects(transfer(T.DUSK, {}, { cfg: capped(59_999_999n) }), { message: "This transfer needs more gas than the wallet allows, so it wasn't sent." });
+  await assert.rejects(approveRequest({ amount: 1n, cfg: capped(19_999_999n), gasPrice: 1n, ...chain(), recipient: EVM, sender: SENDER, token: T.EURd }), {
     message: "This approval needs more gas than the wallet allows, so it wasn't sent.",
   });
   // The approval is within it, but the transfer after it isn't: no approval for a transfer that couldn't follow.
-  await assert.rejects(approveRequest({ amount: 1n, cfg: capped(4_000_000n), gasPrice: 1n, ...chain(), recipient: EVM, sender: SENDER, token: T.EURd }), {
+  await assert.rejects(approveRequest({ amount: 1n, cfg: capped(20_000_000n), gasPrice: 1n, ...chain(), recipient: EVM, sender: SENDER, token: T.EURd }), {
     message: "This transfer needs more gas than the wallet allows, so it wasn't sent.",
   });
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
+import { Fault, defaultGasPrice, parseJsonExact } from "@dusk-network/primitives";
 
 import { confirmedOnDusk, createDuskNode } from "./dusk-node.js";
 
@@ -151,10 +151,11 @@ test("fee summary quotes the node minimum until any one block limit is reached",
 });
 
 test("fee summary tries the legacy query once on unsupported endpoints or fetch TypeError", async () => {
-  for (const status of [404, 405, 501, "TypeError"]) {
+  for (const status of [404, 405, 501, "unsupported", "TypeError"]) {
     const rusk = ruskLike({
       summary: () => {
         if (status === "TypeError") throw new TypeError("Failed to fetch");
+        if (status === "unsupported") return Response.json({ code: status }, { status: 400 });
         return new Response("", { status });
       },
       graphql: () => ({ mempoolTxs: [{ gasPrice: 3, gasLimit: "3000000000" }] }),
@@ -166,10 +167,30 @@ test("fee summary tries the legacy query once on unsupported endpoints or fetch 
   }
 });
 
+test("fee summary times out after ten seconds without querying the mempool", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const rusk = ruskLike({ summary: () => new Promise(() => {}) });
+  const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
+  const quote = node.networkGas();
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(await quote, { busy: false, price: 1n });
+  assert.deepEqual(rusk.requests.map(({ url }) => url), [`${NODE}/on/node/fee-summary`]);
+});
+
+test("HTTP failures only retry the summary on transient statuses", async () => {
+  for (const status of [429, 500, 502, 503, 504]) {
+    const rusk = ruskLike({ summary: () => new Response("", { status }) });
+    const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
+    assert.deepEqual(await node.networkGas(), { busy: false, price: 1n });
+    assert.deepEqual(rusk.requests.map(({ url }) => url), Array(status === 500 ? 1 : 3).fill(`${NODE}/on/node/fee-summary`));
+  }
+});
+
 test("fee summary failures keep the safe default without quoting partial data", async () => {
   for (const response of [
-    ...[429, 500, 502, 503, 504].map((status) => new Response("", { status })),
-    new DOMException("Aborted", "AbortError"), new DOMException("Timed out", "TimeoutError"),
+    new Fault("Aborted", { code: "aborted", phase: "read" }),
+    new DOMException("Aborted", "AbortError"),
+    new DOMException("Timed out", "TimeoutError"),
     Response.json({ ...summary, eligible_gas: "000010" }),
     ...[{ block_gas: "0" }, { block_transactions: 0 }, { block_bytes: 0 }].map((limits) =>
       Response.json({ ...summary, limits: { ...summary.limits, ...limits } })),
@@ -179,7 +200,7 @@ test("fee summary failures keep the safe default without quoting partial data", 
     Response.json({ ...summary, limits: { ...summary.limits, block_bytes: 2 ** 53 } }),
   ]) {
     const rusk = ruskLike({ summary: () => {
-      if (response instanceof DOMException) throw response;
+      if (response instanceof Fault || response instanceof DOMException) throw response;
       return response;
     } });
     const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
