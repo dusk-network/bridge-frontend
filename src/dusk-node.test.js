@@ -14,7 +14,8 @@ const NODE = "https://testnet.nodes.example";
 function ruskLike(answers) {
   const requests = [];
   const fetch = async (url, init) => {
-    requests.push({ body: init.body, headers: init.headers, url });
+    requests.push({ body: init.body, headers: init.headers, method: init.method, url });
+    if (url.endsWith("/on/node/fee-summary")) return answers.summary?.() ?? new Response("", { status: 501 });
     if (url.endsWith("/on/graphql/query")) {
       const body = String(init.body);
       const match = /^query \{ (.*) \}$/su.exec(body);
@@ -123,6 +124,68 @@ test("a contract query is asked again while the node is busy, and its refusal is
   const refusing = createDuskNode({ fetch: ruskLike({ contract: async () => (asked += 1, new Response("Panic: unknown token", { status: 500 })) }).fetch, url: NODE });
   await assert.rejects(refusing.readContract("cd".repeat(32), "paused", new Uint8Array()), { message: "Panic: unknown token" });
   assert.equal(asked, 1);
+});
+
+const summary = {
+  version: 1, tip_height: "6073000", admission_height: "6073001", eligible_count: 999, queued_count: 500,
+  eligible_gas: "2999999999", eligible_bytes: 1048319,
+  limits: { block_gas: "3000000000", block_transactions: 1000, block_bytes: 1048320, min_gas_price: "2" },
+  gas_price: { min: "2", median: "15", p50: "15", p75: "16", p90: "18", max: "25", average: "14" },
+};
+
+test("fee summary quotes the node minimum until any one block limit is reached", async () => {
+  for (const [changes, expected] of [
+    [{}, { busy: false, price: 2n }],
+    [{ limits: { ...summary.limits, min_gas_price: "18446744073709551615" }, gas_price: null }, { busy: true, price: 5n }],
+    [{ limits: { ...summary.limits, min_gas_price: "5" } }, { busy: false, price: 5n }],
+    [{ eligible_count: 1001 }, { busy: true, price: 5n }],
+    [{ eligible_gas: "3000000000" }, { busy: true, price: 5n }],
+    [{ eligible_bytes: 1048320 }, { busy: true, price: 5n }],
+    [{ eligible_bytes: 1048321, gas_price: null }, { busy: false, price: 2n }],
+  ]) {
+    const rusk = ruskLike({ summary: () => Response.json({ ...summary, ...changes }) });
+    const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
+    assert.deepEqual(await node.networkGas(), expected);
+    assert.deepEqual(rusk.requests, [{ url: `${NODE}/on/node/fee-summary`, method: "POST", body: undefined, headers: undefined }]);
+  }
+});
+
+test("fee summary tries the legacy query once on unsupported endpoints or fetch TypeError", async () => {
+  for (const status of [404, 405, 501, "TypeError"]) {
+    const rusk = ruskLike({
+      summary: () => {
+        if (status === "TypeError") throw new TypeError("Failed to fetch");
+        return new Response("", { status });
+      },
+      graphql: () => ({ mempoolTxs: [{ gasPrice: 3, gasLimit: "3000000000" }] }),
+    });
+    const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
+    assert.deepEqual(await node.networkGas(), { busy: false, price: 3n });
+    assert.deepEqual(rusk.requests.map(({ url }) => url), [`${NODE}/on/node/fee-summary`, `${NODE}/on/graphql/query`]);
+    assert.equal(rusk.requests[1].body, "query { mempoolTxs { gasPrice gasLimit } }");
+  }
+});
+
+test("fee summary failures keep the safe default without quoting partial data", async () => {
+  for (const response of [
+    ...[429, 500, 502, 503, 504].map((status) => new Response("", { status })),
+    new DOMException("Aborted", "AbortError"), new DOMException("Timed out", "TimeoutError"),
+    Response.json({ ...summary, eligible_gas: "000010" }),
+    ...[{ block_gas: "0" }, { block_transactions: 0 }, { block_bytes: 0 }].map((limits) =>
+      Response.json({ ...summary, limits: { ...summary.limits, ...limits } })),
+    new Response("{"), Response.json({ ...summary, version: 2 }),
+    Response.json({ ...summary, eligible_bytes: "1048320" }), Response.json({ ...summary, eligible_gas: 42 }),
+    Response.json({ ...summary, gas_price: { median: "1000" } }),
+    Response.json({ ...summary, limits: { ...summary.limits, block_bytes: 2 ** 53 } }),
+  ]) {
+    const rusk = ruskLike({ summary: () => {
+      if (response instanceof DOMException) throw response;
+      return response;
+    } });
+    const node = createDuskNode({ fetch: rusk.fetch, url: NODE });
+    assert.deepEqual(await node.networkGas(), { busy: false, price: 1n });
+    assert.equal(rusk.requests.length, 1);
+  }
 });
 
 // Dusk Wallet's own check of a site's gas price (src/ui/notification/app.js
