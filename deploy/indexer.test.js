@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { APPROVAL, hex, streams, syncBridgeIndex } from "./indexer.js";
+import { APPROVAL, hex, rpc, streams, syncBridgeIndex } from "./indexer.js";
 import { database, hash, log } from "./sqlite-fixture.js";
 
 function fixture(t, NETWORK = "testnet") {
@@ -205,4 +205,42 @@ test("dense payout initialization records scan_bounds.start_time on the first ti
   assert.equal(bounds.start_time, 100000);
   assert.equal(f.cp(f.list[0]).scanned_to, 17);
   assert.equal(f.cp(f.list[0]).last_error, null);
+});
+
+test("BSC mainnet falls back when PublicNode rejects eth_getLogs and does not halve on rate limits", async (t) => {
+  const BRIDGE_DB = database();
+  const env = { NETWORK: "mainnet", BRIDGE_DB };
+  const list = streams(env);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const { method, params: [p] } = JSON.parse(init.body);
+    calls.push({ url, method });
+    if (method === "eth_getLogs" && url.includes("bsc-rpc.publicnode.com")) return new Response(null, { status: 403 });
+    if (method === "eth_blockNumber") return Response.json({ result: hex(200) });
+    if (method === "eth_getBlockByNumber") return Response.json({ result: { number: p, hash: hash(+p), timestamp: hex(+p + 100) } });
+    if (method === "eth_getLogs") {
+      if (url.includes("nownodes.io") && p.toBlock - p.fromBlock >= 100) {
+        return Response.json({ error: { message: "Log response size exceeded" } });
+      }
+      if (url.includes("fastnode.io") || url.includes("pocket.network")) {
+        return Response.json({ error: { message: "Rate limit exceeded" } });
+      }
+      return Response.json({ result: [] });
+    }
+    return Response.json({ result: null });
+  });
+  await syncBridgeIndex(env);
+  const cp = BRIDGE_DB.db.prepare("SELECT * FROM checkpoints WHERE stream='bsc-payouts'").get();
+  // Two halved 100-block windows from block 0 cover 0..99 and 100..199.
+  assert.equal(cp.scanned_to, 199);
+  assert.equal(cp.last_error, null);
+  assert.ok(calls.some((c) => c.url.includes("public-bsc.nownodes.io") && c.method === "eth_getLogs"));
+
+  // Rate-limit responses must not trigger window halving.
+  let rateErr;
+  try {
+    await rpc(["https://public-bsc-mainnet.fastnode.io"], "eth_getLogs", [{ fromBlock: "0x0", toBlock: "0x10" }]);
+  } catch (e) { rateErr = e; }
+  assert.equal(rateErr?.message, "eth_getLogs failed");
+  assert.equal(rateErr?.range, false);
 });
