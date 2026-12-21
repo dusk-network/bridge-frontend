@@ -181,3 +181,28 @@ test("canonical cache keys coalesce equivalent history queries and status expose
   assert.equal(st.streams["bsc-payouts"].latestGapTo, 50);
   assert.equal(st.streams["bsc-payouts"].latestGapAt, 5000);
 });
+
+test("edge cache hits restore endpoint Cache-Control if the cache layer rewrites max-age", async (t) => {
+  const api = apiFixture();
+  const cache = new Map();
+  const previous = globalThis.caches;
+  t.after(() => { globalThis.caches = previous; });
+  globalThis.caches = { default: {
+    match: async (key) => {
+      const stored = cache.get(key.url);
+      if (!stored) return undefined;
+      const rewritten = new Response(stored.clone().body, stored);
+      rewritten.headers.set("Cache-Control", "public, max-age=14400, stale-while-revalidate=60");
+      return rewritten;
+    },
+    put: async (key, value) => { cache.set(key.url, value); },
+  } };
+  assert.equal((await api("status")).status, 200);
+  const statusHit = await api("status");
+  assert.equal(statusHit.headers.get("Cache-Control"), "public, max-age=30, stale-while-revalidate=60");
+  const statusHead = await api("status", "HEAD");
+  assert.equal(statusHead.headers.get("Cache-Control"), "public, max-age=30, stale-while-revalidate=60");
+  assert.equal((await api(`history?address=${party}`)).status, 200);
+  const historyHit = await api(`history?address=${party}`);
+  assert.equal(historyHit.headers.get("Cache-Control"), "public, max-age=15, stale-while-revalidate=30");
+});
